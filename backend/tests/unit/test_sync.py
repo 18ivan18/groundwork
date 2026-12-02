@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,12 +12,17 @@ from collection_builder import doc, write_collection
 from conftest import empty_database
 
 from groundwork.db.pool import Pool
-from groundwork.domain.models import DocumentMeta, ScoredPassage, SearchFilters, content_hash
+from groundwork.domain.models import (
+    UNRESTRICTED,
+    DocumentMeta,
+    ScoredPassage,
+    SearchFilters,
+    content_hash,
+)
 from groundwork.ingestion.corpus import corpus_entries
 from groundwork.ingestion.loaders import loader_for
 from groundwork.ingestion.pipeline import ingest_file, prepare_document
 from groundwork.ingestion.sync import SyncReport, sync_corpus
-from groundwork.ingestion.uploads import UploadService
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever
 from groundwork.retrieval.indexes import IndexSpec, ensure_index
@@ -52,29 +57,31 @@ class Library:
         )
 
     async def upload(self, name: str, text: str, collection: str = "uploads") -> str | None:
-        """Upload a file through the service the API uses. Its document's id."""
-        service = UploadService(
+        """Store a file with no owner and no manifest key, as `ingest_file` does for the evals,
+        and publish it as the worker publishes an upload. Its document's id.
+
+        An upload through the API has an owner, so it is never the same document as a corpus
+        document: only an ownerless one can stand in for one."""
+        raw = text.encode()
+        digest = content_hash(raw)
+        meta = DocumentMeta(
+            title=name, collection_id=collection, doc_type="notes", doc_date=None, filename=name
+        )
+        if doc_id := await self.store.find_document(digest, meta):
+            return doc_id
+        prepared = await asyncio.to_thread(
+            prepare_document,
+            loader_for(name)(raw),
+            meta,
+            digest,
             FakeEmbedder(),
-            self.store,
-            uploads_dir=self.uploads_dir,
-            max_bytes=1_000_000,
             chunk_tokens=100,
             chunk_overlap=10,
         )
-        scheduled: list[Callable[[], Awaitable[None]]] = []
-        job = await service.accept(
-            name,
-            text.encode(),
-            collection_id=collection,
-            doc_type="notes",
-            doc_date=None,
-            schedule=scheduled.append,
+        document = await self.store.add(
+            meta, digest, prepared.chunks, prepared.embeddings, publish=True
         )
-        for run in scheduled:
-            await run()
-        finished = service.job(job.job_id)
-        assert finished is not None and finished.status == "indexed"
-        return finished.doc_id
+        return document.doc_id
 
     async def search(
         self, word: str, filters: SearchFilters | None = None
@@ -84,7 +91,9 @@ class Library:
         return {
             mode: [
                 passage
-                for passage in await self.retriever.search(word, 200, filters, mode)  # type: ignore[arg-type]
+                for passage in await self.retriever.search(
+                    word, 200, filters, mode, access=UNRESTRICTED
+                )  # type: ignore[arg-type]
                 if word in passage.chunk.text
             ]
             for mode in ("dense", "sparse")
@@ -211,7 +220,7 @@ async def test_a_document_whose_tags_changed_is_replaced(
     report = await library.sync(tmp_path / "v2", embedder)
 
     assert report.names("replaced") == ["runbooks/pager-md"]
-    [(document, _)] = await library.store.documents()
+    [(document, _)] = await library.store.documents(access=UNRESTRICTED)
     stored = {
         "title": document.title,
         "doc_type": document.doc_type,
@@ -464,7 +473,7 @@ async def test_a_duplicate_of_an_upload_is_settled_by_the_next_sync(
 
     assert report.names("removed") == ["runbooks/pager-md"]
     assert await library.find("pagers") == ["mine.md"]
-    [(document, _)] = await library.store.documents()
+    [(document, _)] = await library.store.documents(access=UNRESTRICTED)
     assert document.doc_id == doc_id
 
     again = await library.sync(raw)
@@ -482,7 +491,9 @@ async def test_a_document_moved_to_another_group_is_not_found_through_its_old_on
     texts = {"pager.md": about("pagers")}
     await library.sync(write(tmp_path / "v1", texts, access_groups=["everyone"]))
     old = [chunk.chunk_id for chunk, _ in await library.store.all_passages()]
-    [old_document] = [document for document, _ in await library.store.documents()]
+    [old_document] = [
+        document for document, _ in await library.store.documents(access=UNRESTRICTED)
+    ]
     await library.find("pagers")
 
     await library.sync(write(tmp_path / "v2", texts, access_groups=["hr"]))
@@ -491,20 +502,22 @@ async def test_a_document_moved_to_another_group_is_not_found_through_its_old_on
     another_worker = Library(store, library.uploads_dir.parent / "bm25")
     for worker in (library, another_worker):
         for mode in ("reranked", "hybrid", "dense", "sparse"):
-            found = await worker.retriever.search("pagers", 200, None, mode)  # type: ignore[arg-type]
+            found = await worker.retriever.search("pagers", 200, None, mode, access=UNRESTRICTED)  # type: ignore[arg-type]
             assert found
             assert {p.document.access_groups for p in found} == {("hr",)}
-    assert {d.access_groups for d, _ in await store.documents()} == {("hr",)}
+    assert {d.access_groups for d, _ in await store.documents(access=UNRESTRICTED)} == {("hr",)}
     assert {d.access_groups for _, d in await store.all_passages()} == {("hr",)}
     assert await store.count_documents() == 1
-    assert await store.get(old) == {}
+    assert await store.get(old, access=UNRESTRICTED) == {}
     assert await store.count_document_chunks(old_document.doc_id) == 0
     assert not await store.matching_ids(SearchFilters()) & set(old)
     # What an upload asks before it says "already indexed".
     digest = content_hash(texts["pager.md"].encode())
     assert await store.find_document(digest, old_document) is None
     uploaded = await library.upload("mine.md", texts["pager.md"], "runbooks")
-    assert uploaded not in {d.doc_id for d, _ in await store.documents() if "hr" in d.access_groups}
+    assert uploaded not in {
+        d.doc_id for d, _ in await store.documents(access=UNRESTRICTED) if "hr" in d.access_groups
+    }
 
 
 async def test_a_replaced_document_is_gone_before_bm25_is_rebuilt(
@@ -529,8 +542,8 @@ async def test_a_replaced_document_is_gone_before_bm25_is_rebuilt(
         moved, "h2", [chunk], [[1.0] * DIMENSION], manifest_key="pager-md"
     )
 
-    assert await library.retriever.search("pagers", 10, None, "sparse") == []
-    dense = await library.retriever.search("pagers", 10, None, "dense")
+    assert await library.retriever.search("pagers", 10, None, "sparse", access=UNRESTRICTED) == []
+    dense = await library.retriever.search("pagers", 10, None, "dense", access=UNRESTRICTED)
     assert {p.document.access_groups for p in dense} == {("hr",)}
 
 
@@ -622,7 +635,7 @@ async def test_a_failed_document_whose_groups_changed_is_found_by_nobody(
     [failed] = report.failures
     assert (failed.name, failed.old_copy) == ("runbooks/pager-md", "removed")
     assert await library.search("pagers") == {"dense": [], "sparse": []}
-    assert await library.store.documents() == []
+    assert await library.store.documents(access=UNRESTRICTED) == []
 
     assert (await library.sync(v2)).names("added") == ["runbooks/pager-md"]
 

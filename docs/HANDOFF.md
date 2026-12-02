@@ -477,10 +477,8 @@ document they can't see.
 - `GET /api/documents` and `/api/jobs/{id}` return only what the user may see; a job of another user
   is a 404, not a 403.
 - **Job queue** (D21): `jobs` table, `SKIP LOCKED` claim, heartbeat (`locked_at`), retry with backoff
-  up to `max_attempts`, then `dead`. `ingestion/worker.py` as its own compose service; the corpus
-  ingest becomes jobs too, but only to add: removals and replacements go through corpus sync (D28),
-  since a job per file can't see that a document left the corpus. A document stored without its manifest
-  key counts as an upload, and a sync leaves it alone. The worker doesn't keep "unpublished" in memory: the
+  up to `max_attempts`, then `dead`. `ingestion/worker.py` as its own compose service, for uploads.
+  The corpora are not queued: `ingest` syncs them (D28) before the API starts (D30). The worker doesn't keep "unpublished" in memory: the
   store's record does that, and `publish` is the only way to move the generation. Job kinds:
   `ingest_document`, `build_index` (M6), `contextualize` (M6).
 - API runs with several uvicorn workers (`--workers 2` in compose) to prove no in-process state is
@@ -497,10 +495,9 @@ document they can't see.
   - `DELETE /api/documents/{id}` and `POST /api/documents/delete` (bulk): owner or admin only. Deletes
     the document row, which cascades to its chunks in every index and to cached contexts; marks each affected
     index as unpublished in the same transaction, and publishes it (bm25s rebuilds, the answer cache
-    misses); cancels a running ingestion job for it; deletes the stored file. Collections marked
-    `protected` (the demo corpora) need `admin`. Corpus documents are the manifests': the next sync
-    undoes an edit to one and brings back a deleted one, so M3 must choose. Recommended: the library
-    doesn't edit or delete them. For a document the user can't see, both return 404 (rule 8).
+    misses); cancels a running ingestion job for it; deletes the stored file. Corpus documents change only
+    through the corpora: nobody edits or deletes them in the library, admins included (D30). For a
+    document the user can't see, both return 404 (rule 8).
 - **Jobs API:** `GET /api/jobs` (own jobs; all for admin) with status filter, `POST
   /api/jobs/{id}/retry` for failed or dead jobs, `POST /api/jobs/{id}/cancel` for queued or running
   ones (a running job checks a cancel flag between embedding batches).

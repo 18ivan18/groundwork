@@ -11,14 +11,23 @@ from datetime import UTC, datetime
 import numpy as np
 
 from groundwork.domain.models import (
+    UNRESTRICTED,
+    Access,
     Chunk,
     Document,
+    DocumentChanges,
     DocumentMeta,
     SearchFilters,
     make_chunk_id,
 )
 from groundwork.retrieval.indexes import IndexInfo, IndexSpec, Publication
-from groundwork.retrieval.store import CorpusDocument, DenseHit, matches, normalized_groups
+from groundwork.retrieval.store import (
+    CorpusDocument,
+    DenseHit,
+    DuplicateDocumentError,
+    matches,
+    normalized_groups,
+)
 
 
 def memory_index(dimension: int, name: str = "memory") -> IndexInfo:
@@ -153,6 +162,7 @@ class MemoryStore:
                 metadata=dict(meta.metadata),
                 access_groups=normalized_groups(meta.access_groups),
                 owner_id=meta.owner_id,
+                storage_path=meta.storage_path,
                 doc_id=str(next(self._data.ids)),
                 ingested_at=datetime.now(UTC),
             )
@@ -195,32 +205,40 @@ class MemoryStore:
         return {doc_id: stored.document for doc_id, stored in self._data.documents.items()}
 
     def _passages(
-        self, filters: SearchFilters | None = None
+        self, filters: SearchFilters | None = None, access: Access = UNRESTRICTED
     ) -> list[tuple[Chunk, Document, np.ndarray]]:
         documents = self._by_id()
         return [
             (chunk, documents[doc_id], vector)
             for doc_id, items in sorted(self._data.chunks.items(), key=lambda item: int(item[0]))
             if matches(documents[doc_id], filters)
+            and access.allows(documents[doc_id].access_groups)
             for chunk, vector in items
         ]
 
     async def search(
-        self, query_embedding: Sequence[float], n: int, filters: SearchFilters | None = None
+        self,
+        query_embedding: Sequence[float],
+        n: int,
+        filters: SearchFilters | None = None,
+        *,
+        access: Access,
     ) -> list[DenseHit]:
         query = _unit(query_embedding)
         scored = [
             DenseHit(chunk, document, similarity=float(vector @ query))
-            for chunk, document, vector in self._passages(filters)
+            for chunk, document, vector in self._passages(filters, access)
         ]
         # sorted() is stable, so ties keep document then chunk order.
         return sorted(scored, key=lambda hit: -hit.similarity)[:n]
 
-    async def get(self, chunk_ids: Sequence[str]) -> dict[str, tuple[Chunk, Document]]:
+    async def get(
+        self, chunk_ids: Sequence[str], *, access: Access
+    ) -> dict[str, tuple[Chunk, Document]]:
         wanted = set(chunk_ids)
         return {
             chunk.chunk_id: (chunk, document)
-            for chunk, document, _ in self._passages()
+            for chunk, document, _ in self._passages(access=access)
             if chunk.chunk_id in wanted
         }
 
@@ -230,16 +248,71 @@ class MemoryStore:
     async def matching_ids(self, filters: SearchFilters) -> set[str]:
         return {chunk.chunk_id for chunk, _, _ in self._passages(filters)}
 
-    async def documents(self) -> list[tuple[Document, int]]:
+    async def documents(self, *, access: Access) -> list[tuple[Document, int]]:
         documents = self._by_id()
         return sorted(
             (
                 (documents[doc_id], len(items))
                 for doc_id, items in self._data.chunks.items()
-                if items
+                if items and access.allows(documents[doc_id].access_groups)
             ),
             key=lambda item: (item[0].title, int(item[0].doc_id)),
         )
+
+    async def document(self, doc_id: str, *, access: Access) -> tuple[Document, int] | None:
+        stored = self._data.documents.get(doc_id)
+        items = self._data.chunks.get(doc_id)
+        if stored is None or not items or not access.allows(stored.document.access_groups):
+            return None
+        return stored.document, len(items)
+
+    async def document_indexes(self, doc_id: str) -> list[str]:
+        return [self._index.name] if self._data.chunks.get(doc_id) else []
+
+    async def update_document(self, doc_id: str, changes: DocumentChanges) -> Document:
+        stored = self._data.documents.get(doc_id)
+        if stored is None or stored.manifest_key is not None:
+            raise LookupError(f"No upload {doc_id}")
+        document = stored.document
+        groups = (
+            normalized_groups(changes.access_groups)
+            if changes.access_groups is not None
+            else document.access_groups
+        )
+        moved = replace(document, access_groups=groups)
+        if groups != document.access_groups and any(
+            other.document.doc_id != doc_id
+            for other in self._identical(stored.content_hash, moved)
+            if other.manifest_key is None
+        ):
+            raise DuplicateDocumentError("The same file is already stored for these groups.")
+        updated = replace(
+            moved,
+            title=changes.title if changes.title is not None else document.title,
+            doc_type=changes.doc_type if changes.doc_type is not None else document.doc_type,
+            doc_date=changes.doc_date if changes.doc_date is not None else document.doc_date,
+        )
+        self._data.documents[doc_id] = replace(stored, document=updated)
+        if self._data.chunks.get(doc_id):
+            self._data.unpublished = True
+        return updated
+
+    async def delete_document(self, doc_id: str) -> None:
+        stored = self._data.documents.get(doc_id)
+        if stored is None or stored.manifest_key is not None:
+            return
+        del self._data.documents[doc_id]
+        if self._data.chunks.pop(doc_id, []):
+            self._data.unpublished = True
+
+    async def storage_path_in_use(self, storage_path: str) -> bool:
+        return any(
+            stored.document.storage_path == storage_path for stored in self._data.documents.values()
+        )
+
+    async def is_corpus_document(self, doc_id: str) -> bool:
+        stored = self._data.documents.get(doc_id)
+        return stored is not None and stored.manifest_key is not None
 
     async def count_chunks(self) -> int:
         return sum(len(items) for items in self._data.chunks.values())

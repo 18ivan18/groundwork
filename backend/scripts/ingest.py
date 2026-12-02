@@ -21,13 +21,15 @@ Run from backend/: uv run python scripts/ingest.py
 
 import asyncio
 import sys
+from dataclasses import replace
+from pathlib import Path
 from typing import get_args
 
 from groundwork.config import Settings
 from groundwork.container import app_index, build_embedder, chunking
 from groundwork.db.pool import open_pool
 from groundwork.ingestion.corpora_bundle import ensure_corpora
-from groundwork.ingestion.corpus import corpus_entries
+from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
 from groundwork.ingestion.sync import SyncOutcome, SyncResult, sync_corpus
 from groundwork.retrieval.pgvector_store import PgVectorStore
 
@@ -57,10 +59,21 @@ def failure(result: SyncResult) -> str:
             return f"{line}. It is not indexed."
 
 
+def with_storage_paths(entries: list[CorpusEntry], data_dir: Path) -> list[CorpusEntry]:
+    """Each document records its file, relative to DATA_DIR, so the Library can serve it."""
+    return [
+        replace(
+            entry,
+            meta=replace(entry.meta, storage_path=entry.path.relative_to(data_dir).as_posix()),
+        )
+        for entry in entries
+    ]
+
+
 async def main() -> None:
     settings = Settings()
     raw_dir = ensure_corpora(settings)
-    entries = corpus_entries(raw_dir)
+    entries = with_storage_paths(corpus_entries(raw_dir), settings.data_dir)
     if not entries:
         sys.exit(f"No corpus documents in {raw_dir}, so nothing was indexed.")
     embedder = build_embedder(settings)
