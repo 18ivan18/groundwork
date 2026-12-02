@@ -11,9 +11,9 @@ from groundwork.domain.models import (
     ScoredPassage,
     SearchFilters,
 )
-from groundwork.llm.base import Completion, LLMError
-from groundwork.llm.fake import FakeLLM
-from groundwork.qa.prompt import SYSTEM_PROMPT
+from groundwork.llm.base import Completion, LLMError, TextBlock, Usage
+from groundwork.llm.fake import FakeLLM, as_task
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import Answer, QAService
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchResult
@@ -50,16 +50,22 @@ class StubRetriever:
         return SearchResult(self.passages[:k], max(similarities, default=None))
 
 
+PROMPT = load_prompt("answer")
+
+
+def reply(text: str, input_tokens: int, output_tokens: int) -> Completion:
+    return Completion((TextBlock(text),), usage=Usage(input_tokens, output_tokens))
+
+
+def service_with(retriever: object, llm: FakeLLM, *, top_k: int = 6, **kwargs: object) -> QAService:
+    settings: dict[str, object] = {"min_relevance": 0.5, "max_tokens": 100, **kwargs}
+    return QAService(retriever, as_task(llm), PROMPT, top_k=top_k, **settings)  # type: ignore[arg-type]
+
+
 def make_service(
     passages: Sequence[ScoredPassage], *replies: str | Completion | Exception
 ) -> QAService:
-    return QAService(
-        StubRetriever(list(passages)),
-        FakeLLM(list(replies)),
-        top_k=6,
-        min_relevance=0.5,
-        max_tokens=100,
-    )
+    return service_with(StubRetriever(list(passages)), FakeLLM(list(replies)))
 
 
 def assert_no_answer(answer: Answer, retrieved: int, refusal: str) -> None:
@@ -154,12 +160,8 @@ async def test_one_relevant_passage_opens_the_gate() -> None:
 
 async def test_a_relevant_candidate_outside_the_top_k_opens_the_gate() -> None:
     # The re-ranker may push the passage dense search liked best out of the top k.
-    service = QAService(
-        StubRetriever([passage(1, 0.1), passage(2, 0.9)]),
-        FakeLLM(["Anvils [1]."]),
-        top_k=1,
-        min_relevance=0.5,
-        max_tokens=100,
+    service = service_with(
+        StubRetriever([passage(1, 0.1), passage(2, 0.9)]), FakeLLM(["Anvils [1]."]), top_k=1
     )
 
     assert not (await service.ask("?", access=UNRESTRICTED)).insufficient_evidence
@@ -191,7 +193,7 @@ async def test_an_answer_has_no_refusal() -> None:
 
 
 async def test_token_usage_is_passed_on() -> None:
-    answer = await make_service([passage(1)], Completion("Anvils [1].", 900, 40)).ask(
+    answer = await make_service([passage(1)], reply("Anvils [1].", 900, 40)).ask(
         "?", access=UNRESTRICTED
     )
 
@@ -199,7 +201,7 @@ async def test_token_usage_is_passed_on() -> None:
 
 
 async def test_token_usage_is_kept_when_the_model_refuses() -> None:
-    answer = await make_service([passage(1)], Completion("INSUFFICIENT_EVIDENCE", 900, 3)).ask(
+    answer = await make_service([passage(1)], reply("INSUFFICIENT_EVIDENCE", 900, 3)).ask(
         "?", access=UNRESTRICTED
     )
 
@@ -213,22 +215,22 @@ async def test_llm_errors_reach_the_caller() -> None:
 
 async def test_the_llm_receives_the_prompt_and_token_limit() -> None:
     llm = FakeLLM(["Anvils [1]."])
-    service = QAService(
-        StubRetriever([passage(1)]), llm, top_k=6, min_relevance=0.5, max_tokens=123
-    )
+    service = service_with(StubRetriever([passage(1)]), llm, max_tokens=123)
 
     await service.ask("Who sells anvils?", access=UNRESTRICTED)
 
     call = llm.calls[0]
-    assert call.system == SYSTEM_PROMPT
+    assert call.system == PROMPT.text
     assert call.max_tokens == 123
-    assert "Who sells anvils?" in call.messages[0].content
-    assert "Passage 1." in call.messages[0].content
+    content = call.messages[0].content
+    assert isinstance(content, str)
+    assert "Who sells anvils?" in content
+    assert "Passage 1." in content
 
 
 async def test_filters_and_top_k_reach_the_retriever() -> None:
     retriever = StubRetriever([passage(1)])
-    service = QAService(retriever, FakeLLM(["A [1]."]), top_k=6, min_relevance=0.5, max_tokens=100)
+    service = service_with(retriever, FakeLLM(["A [1]."]))
     filters = SearchFilters(collections=("sec-10k",), metadata={"ticker": "ACME"})
 
     hana = Access.of({"everyone", "hr"})
@@ -240,7 +242,7 @@ async def test_filters_and_top_k_reach_the_retriever() -> None:
 
 async def test_top_k_defaults_to_the_setting() -> None:
     retriever = StubRetriever([passage(1)])
-    service = QAService(retriever, FakeLLM(["A [1]."]), top_k=6, min_relevance=0.5, max_tokens=100)
+    service = service_with(retriever, FakeLLM(["A [1]."]))
 
     await service.ask("?", access=UNRESTRICTED)
 
@@ -255,11 +257,28 @@ async def test_end_to_end_with_a_real_index() -> None:
     await store.add(DOCUMENT, "hash", chunks, embedder.embed_documents(texts))
     sparse = FixedSparse(await build_sparse(store))
     retriever = HybridRetriever(embedder, store, sparse, candidates=5, rrf_k=60)
-    service = QAService(
-        retriever, FakeLLM(["ACME sells anvils [1]."]), top_k=2, min_relevance=0.1, max_tokens=100
+    service = service_with(
+        retriever, FakeLLM(["ACME sells anvils [1]."]), top_k=2, min_relevance=0.1
     )
 
     answer = await service.ask("Who sells anvils to coyotes?", access=UNRESTRICTED)
 
     assert answer.text == "ACME sells anvils [1]."
     assert answer.sources[0].passage.chunk.text == texts[0]
+
+
+async def test_an_answer_records_its_model_prompt_version_and_cost() -> None:
+    answer = await make_service([passage(1)], reply("Anvils [1].", 900, 40)).ask(
+        "?", access=UNRESTRICTED
+    )
+
+    assert answer.model == "fake"
+    assert answer.prompt_version == PROMPT.label
+    # FakeLLM's route has no price.
+    assert answer.cost_usd is None
+
+
+async def test_a_gate_refusal_records_the_prompt_version_but_no_model() -> None:
+    answer = await make_service([passage(1, 0.1)]).ask("?", access=UNRESTRICTED)
+
+    assert (answer.refusal, answer.model, answer.prompt_version) == ("gate", "", PROMPT.label)

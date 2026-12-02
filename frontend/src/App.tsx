@@ -51,7 +51,7 @@ export default function App() {
 
   return (
     <AppShell
-      llmProvider={health.data?.llm_provider}
+      llmModel={health.data?.llm_model ?? undefined}
       onHome={() => backToForm("")}
       sidebar={
         <DocumentLibrary

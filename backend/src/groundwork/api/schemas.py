@@ -35,7 +35,7 @@ class HealthResponse(BaseModel):
             "examples": [
                 {
                     "status": "ok",
-                    "llm_provider": "openai_compatible",
+                    "llm_model": "openai/gpt-oss-120b",
                     "embedder": "BAAI/bge-small-en-v1.5",
                     "documents": 3,
                     "chunks": 438,
@@ -45,7 +45,12 @@ class HealthResponse(BaseModel):
     )
 
     status: Literal["ok"] = Field(description="Always `ok`: a failing service does not answer.")
-    llm_provider: str = Field(description="The configured LLM adapter.")
+    llm_model: str | None = Field(
+        description=(
+            "The model that answers questions first, from conf/models.yaml. Others take over "
+            "when it fails. Null before the server has started its LLM."
+        )
+    )
     embedder: str = Field(description="The embedding model behind the index.")
     documents: int = Field(description="Documents in the library.")
     chunks: int = Field(description="Passages in the index.")

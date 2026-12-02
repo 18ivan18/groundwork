@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -23,13 +24,20 @@ from groundwork.api.deps import get_user
 from groundwork.api.schemas import ErrorResponse
 from groundwork.auth import USER_HEADER, HeaderAuthenticator
 from groundwork.config import Settings
-from groundwork.container import Container, app_index, build_embedder, build_services
+from groundwork.container import (
+    Container,
+    app_index,
+    build_embedder,
+    build_router,
+    build_services,
+)
 from groundwork.db.pool import open_pool
 from groundwork.db.users import sync_users
 from groundwork.domain.users import load_users
 from groundwork.ingestion.pg_jobs import PgJobQueue
-from groundwork.llm.base import LLMClient, LLMError
-from groundwork.llm.factory import build_llm
+from groundwork.llm.base import LLMError
+from groundwork.llm.routing import LLMRouter
+from groundwork.observability.tracing import configure_tracing, request_id, set_attributes, span
 from groundwork.retrieval.embedder import Embedder
 from groundwork.retrieval.pgvector_store import PgVectorStore
 from groundwork.retrieval.store import ChunkStore
@@ -47,14 +55,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     settings: Settings = app.state.settings
     logging.basicConfig(level=settings.log_level)
+    configure_tracing(settings.traces_exporter, settings.traces_file)
     pool = None
     embedder: Embedder | None = None
-    llm: LLMClient | None = None
+    router: LLMRouter | None = None
     try:
         if app.state.container is None:
             # Before the database: a missing LLM setting should stop startup at once, not after
             # a wait for Postgres.
-            llm = build_llm(settings)
+            router = build_router(settings)
             pool = await open_pool(settings.database_url)
             embedder = await asyncio.to_thread(build_embedder, settings)
             # Before anything is stored: uploads reference their owner.
@@ -67,8 +76,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # What a process that died before publishing wrote, in every index: a sync also takes
         # documents out of the ones the app does not search.
         await container.store.publish_all()
-        services = build_services(settings, container.store, embedder, llm=llm, jobs=container.jobs)
+        services = build_services(
+            settings, container.store, embedder, router=router, jobs=container.jobs
+        )
         app.state.qa_service = services.qa
+        app.state.llm_model = services.qa.model
         app.state.upload_service = services.uploads
         yield
     finally:
@@ -76,15 +88,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await pool.close()
 
 
+REQUEST_ID_HEADER = "X-Request-ID"
+
+
 async def log_request(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    """Log the path only: bodies hold questions, which must stay out of production logs."""
+    """Give the request an ID, trace it, and log the path only: bodies hold questions, which
+    must stay out of production logs.
+
+    A client's own X-Request-ID is kept when it looks like one, so a trace can be found from the
+    client's side; the response always carries the ID used.
+    """
+    incoming = request.headers.get(REQUEST_ID_HEADER, "")
+    rid = incoming if 0 < len(incoming) <= 64 and incoming.isascii() else uuid.uuid4().hex
+    token = request_id.set(rid)
     started = time.perf_counter()
-    response = await call_next(request)
+    try:
+        with span("http.request", method=request.method, path=request.url.path) as current:
+            response = await call_next(request)
+            set_attributes(current, status_code=response.status_code)
+    finally:
+        request_id.reset(token)
     elapsed_ms = (time.perf_counter() - started) * 1000
+    response.headers[REQUEST_ID_HEADER] = rid
     logger.info(
-        "%s %s %d %.0fms", request.method, request.url.path, response.status_code, elapsed_ms
+        "%s %s %d %.0fms %s",
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+        rid,
     )
     return response
 
@@ -135,7 +169,8 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", USER_HEADER],
+        allow_headers=["Content-Type", USER_HEADER, REQUEST_ID_HEADER],
+        expose_headers=[REQUEST_ID_HEADER],
     )
     app.middleware("http")(log_request)
     app.add_exception_handler(LLMError, handle_llm_error)

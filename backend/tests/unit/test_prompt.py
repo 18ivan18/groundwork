@@ -2,9 +2,9 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 
 from groundwork.domain.models import Chunk, Document, ScoredPassage
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.prompt import (
     INSUFFICIENT_EVIDENCE,
-    SYSTEM_PROMPT,
     build_user_message,
     passage_source,
 )
@@ -24,6 +24,9 @@ DOCUMENT = Document(
 def passage(text: str = "ACME sells anvils.", document: Document = DOCUMENT) -> ScoredPassage:
     chunk = Chunk("doc:0", "doc", text, ("Item 1 — Business",), None, 0, 10)
     return ScoredPassage(chunk, document, 1, 1, 0.03, 0.7)
+
+
+SYSTEM_PROMPT = load_prompt("answer").text
 
 
 def test_system_prompt_states_the_rules() -> None:

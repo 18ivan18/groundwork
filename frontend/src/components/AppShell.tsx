@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { UserPicker } from "@/components/UserPicker";
 
 interface AppShellProps {
-  llmProvider?: string;
+  llmModel?: string;
   onHome: () => void;
   sidebar: ReactNode;
   children: ReactNode;
@@ -11,7 +11,7 @@ interface AppShellProps {
 
 const PILL = "rounded-md border border-border px-2 py-1";
 
-export function AppShell({ llmProvider, onHome, sidebar, children }: AppShellProps) {
+export function AppShell({ llmModel, onHome, sidebar, children }: AppShellProps) {
   return (
     <div className="flex min-h-screen flex-col">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-6 py-3.5">
@@ -34,7 +34,7 @@ export function AppShell({ llmProvider, onHome, sidebar, children }: AppShellPro
         </button>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <UserPicker />
-          {llmProvider && <span className={`${PILL} font-mono`}>LLM · {llmProvider}</span>}
+          {llmModel && <span className={`${PILL} font-mono`}>LLM · {llmModel}</span>}
           <span className={PILL}>Internal prototype</span>
         </div>
       </header>

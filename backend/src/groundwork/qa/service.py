@@ -1,15 +1,17 @@
 """Answer a question: retrieve, gate, generate, then check the citations."""
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters
-from groundwork.llm.base import ChatMessage, LLMClient
+from groundwork.llm.base import Message
+from groundwork.llm.resilient import ResilientLLM, TokenBudget
+from groundwork.observability.tracing import set_attributes, span
+from groundwork.prompts.loader import Prompt
 from groundwork.qa.citations import validate
-from groundwork.qa.prompt import INSUFFICIENT_EVIDENCE, SYSTEM_PROMPT, build_user_message
+from groundwork.qa.prompt import INSUFFICIENT_EVIDENCE, build_user_message
 from groundwork.retrieval.hybrid import Retriever
 
 logger = logging.getLogger(__name__)
@@ -33,7 +35,9 @@ class Answer:
     """`retrieved` is always filled: the UI lists it as closest passages when nothing is cited.
 
     `text` is empty when `refusal` is set. Token counts are None when the LLM was not called or
-    its provider does not report them.
+    its provider does not report them; `cost_usd` also when the model has no price configured.
+    `model` is the model that wrote the reply (after a fallback, not the first one tried), empty
+    when the LLM was not called. `prompt_version` is the answer prompt's label, such as answer-2.
     """
 
     text: str
@@ -44,6 +48,9 @@ class Answer:
     refusal: Refusal | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cost_usd: float | None = None
+    model: str = ""
+    prompt_version: str = ""
 
     @property
     def insufficient_evidence(self) -> bool:
@@ -68,17 +75,26 @@ class QAService:
     def __init__(
         self,
         retriever: Retriever,
-        llm: LLMClient,
+        llm: ResilientLLM,
+        prompt: Prompt,
         *,
         top_k: int,
         min_relevance: float,
         max_tokens: int,
+        token_budget: int | None = None,
     ) -> None:
         self._retriever = retriever
         self._llm = llm
+        self._prompt = prompt
+        self._token_budget = token_budget
         self._top_k = top_k
         self._min_relevance = min_relevance
         self._max_tokens = max_tokens
+
+    @property
+    def model(self) -> str:
+        """The model asked first."""
+        return self._llm.chain[0].model
 
     async def ask(
         self,
@@ -89,10 +105,33 @@ class QAService:
         access: Access,
     ) -> Answer:
         """Answer from the documents `access` may read. Raises LLMError if the provider fails."""
+        with span("qa.ask", prompt_version=self._prompt.label) as current:
+            answer = await self._ask(question, filters, top_k, access)
+            set_attributes(
+                current,
+                refusal=answer.refusal,
+                retrieved=len(answer.retrieved),
+                cited=len(answer.sources),
+                retrieval_ms=answer.retrieval_ms,
+                generation_ms=answer.generation_ms,
+                model=answer.model,
+                cost_usd=answer.cost_usd,
+            )
+            return answer
+
+    async def _ask(
+        self,
+        question: str,
+        filters: SearchFilters | None,
+        top_k: int | None,
+        access: Access,
+    ) -> Answer:
         started = time.perf_counter()
-        result = await self._retriever.retrieve(
-            question, top_k or self._top_k, filters, access=access
-        )
+        with span("qa.retrieve") as current:
+            result = await self._retriever.retrieve(
+                question, top_k or self._top_k, filters, access=access
+            )
+            set_attributes(current, best_similarity=result.best_similarity)
         passages = tuple(result.passages)
         retrieval_ms = _elapsed_ms(started)
 
@@ -104,16 +143,18 @@ class QAService:
                 retrieval_ms=retrieval_ms,
                 generation_ms=0,
                 refusal="gate",
+                prompt_version=self._prompt.label,
             )
 
         started = time.perf_counter()
-        # The LLM clients are still synchronous; M4 replaces them with async ones.
-        completion = await asyncio.to_thread(
-            self._llm.complete,
-            SYSTEM_PROMPT,
-            [ChatMessage("user", build_user_message(question, passages))],
-            max_tokens=self._max_tokens,
-        )
+        budget = TokenBudget(self._token_budget) if self._token_budget else None
+        with span("qa.generate", prompt_version=self._prompt.label, passages=len(passages)):
+            completion = await self._llm.complete(
+                self._prompt.text,
+                [Message("user", build_user_message(question, passages))],
+                max_tokens=self._max_tokens,
+                budget=budget,
+            )
         # Everything known once the LLM has replied. Each outcome below fills in the rest.
         generated = Answer(
             text="",
@@ -121,15 +162,24 @@ class QAService:
             retrieved=passages,
             retrieval_ms=retrieval_ms,
             generation_ms=_elapsed_ms(started),
-            input_tokens=completion.input_tokens,
-            output_tokens=completion.output_tokens,
+            input_tokens=completion.usage.input_tokens,
+            output_tokens=completion.usage.output_tokens,
+            cost_usd=completion.usage.cost_usd,
+            model=completion.model,
+            prompt_version=self._prompt.label,
         )
 
         # `in`, not `==`: a model that adds a word or a full stop still means the same thing.
         if INSUFFICIENT_EVIDENCE in completion.text:
             return replace(generated, refusal="model")
 
-        validated = validate(completion.text, len(passages))
+        with span("qa.citations") as current:
+            validated = validate(completion.text, len(passages))
+            set_attributes(
+                current,
+                cited=len(validated.cited_ids_in_order),
+                dropped=len(validated.dropped_ids),
+            )
         if validated.dropped_ids:
             logger.warning("Dropped citations of unknown passages: %s", validated.dropped_ids)
         if not validated.cited_ids_in_order:
