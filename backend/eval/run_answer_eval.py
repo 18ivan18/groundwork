@@ -76,8 +76,12 @@ _UNICODE_SPACES = re.compile(r"[\u00a0\u2007\u2009\u202f]")
 _UNICODE_HYPHENS = re.compile(r"[\u2010\u2011\u2012\u2013\u2212]")
 
 
+def normalize_spacing(text: str) -> str:
+    return _UNICODE_HYPHENS.sub("-", _UNICODE_SPACES.sub(" ", text))
+
+
 def normalize_answer(text: str) -> str:
-    return normalize(_UNICODE_HYPHENS.sub("-", _UNICODE_SPACES.sub(" ", text)))
+    return normalize(normalize_spacing(text))
 
 
 # Asking

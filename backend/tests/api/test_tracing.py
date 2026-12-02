@@ -96,7 +96,8 @@ def test_a_clients_request_id_is_kept(make_client: ClientFactory) -> None:
     assert response.headers["X-Request-ID"] == "trace-me-123"
 
 
-def test_an_unusable_request_id_is_replaced(make_client: ClientFactory) -> None:
-    response = make_client().get("/api/config", headers={"X-Request-ID": "x" * 200})
+@pytest.mark.parametrize("given", ["x" * 65, "has space", "<script>"])
+def test_an_unusable_request_id_is_replaced(make_client: ClientFactory, given: str) -> None:
+    response = make_client().get("/api/config", headers={"X-Request-ID": given})
 
     assert len(response.headers["X-Request-ID"]) == 32

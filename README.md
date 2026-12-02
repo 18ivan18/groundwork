@@ -16,7 +16,7 @@ You need Docker and a key for an LLM provider. Groq has a free tier.
 
 ```bash
 cp .env.example .env
-# In .env, set LLM_API_KEY and LLM_MODEL (check your provider's current model list).
+# In .env, set LLM_API_KEY to a Groq key. backend/conf/models.yaml names the models.
 docker compose up --build
 ```
 
@@ -94,15 +94,29 @@ corpus sync have an older form of migration 0001, which Alembic counts as applie
 
 ## Configuration
 
-All settings are in [.env.example](.env.example), with comments. Switching LLM provider only takes
-a change to `.env`, followed by a restart:
+Settings for the environment and the API keys are in [.env.example](.env.example), with comments.
+Which model does which task is in [backend/conf/models.yaml](backend/conf/models.yaml): its
+providers, its models and their prices, and for each task (`answer`, `rewrite`, `route`,
+`contextualize`, `judge`, `agent`) a chain of models tried in order. To change a task's model, edit
+its chain and restart. The next model in a chain takes over only when one keeps failing with a rate
+limit, a server error or a timeout; a model whose provider has no key in `.env` is skipped, with a
+warning at startup. `uv run python scripts/llm_smoke.py` (from `backend/`) sends one tiny request
+to each model that has a key.
 
-| Provider | Settings | Status |
-|---|---|---|
-| Groq (default) | `LLM_API_KEY`, `LLM_MODEL` | Tested end to end |
-| OpenAI | Also `LLM_BASE_URL=https://api.openai.com/v1` | Not run. Same adapter as Groq |
-| Ollama | `LLM_BASE_URL=http://ollama:11434/v1`, `LLM_MODEL`, any text in `LLM_API_KEY`, then `docker compose --profile local-llm up --build` and `docker compose exec ollama ollama pull <model>` | Compose config validated only. Never run with a model |
-| Anthropic | `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Unit tests only. Not yet run against the real API |
+| Provider | In `models.yaml` | Key in `.env` | Status |
+|---|---|---|---|
+| Groq (default) | `groq-large`, `groq-small` | `LLM_API_KEY` | Tested end to end: answers, streams, tools, structured output |
+| Anthropic | `anthropic-large`, `anthropic-small` | `ANTHROPIC_API_KEY` | Unit tests only. Not yet run against the real API |
+| Ollama | Add a model on the `ollama` provider, then `docker compose --profile local-llm up --build` and `docker compose exec ollama ollama pull <model>` | none | Compose config validated only. Never run with a model |
+| OpenAI | Add a provider with `base_url: https://api.openai.com/v1` | its own setting | Not run. Same adapter as Groq |
+
+Prompts are versioned files, `backend/prompts/<name>/v<N>.md`; the app uses the newest version.
+A version never changes once `backend/prompts/versions.lock` holds its hash (a test fails if it
+does): a change is a new file. See [docs/PROMPTS.md](docs/PROMPTS.md) for how each version measured.
+
+Each request gets an `X-Request-ID`, and its stages are traced with OpenTelemetry: by default as
+JSON lines in `DATA_DIR/traces/spans.jsonl`, one per span, with timings, tokens, cost, model and
+prompt version, and never the question or answer text.
 
 ## Architecture
 

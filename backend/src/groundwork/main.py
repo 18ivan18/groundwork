@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -92,6 +93,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 REQUEST_ID_HEADER = "X-Request-ID"
+# A client's ID is echoed into logs and headers, so only short, plain ones are kept.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
 
 async def log_request(
@@ -104,7 +107,7 @@ async def log_request(
     client's side; the response always carries the ID used.
     """
     incoming = request.headers.get(REQUEST_ID_HEADER, "")
-    rid = incoming if 0 < len(incoming) <= 64 and incoming.isascii() else uuid.uuid4().hex
+    rid = incoming if _REQUEST_ID.fullmatch(incoming) else uuid.uuid4().hex
     token = request_id.set(rid)
     started = time.perf_counter()
     try:

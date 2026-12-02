@@ -22,8 +22,8 @@ def test_every_prompt_matches_its_lock() -> None:
 
 
 def test_every_answer_prompt_asks_for_the_refusal_token() -> None:
-    for version in (1, 2):
-        assert INSUFFICIENT_EVIDENCE in load_prompt("answer", version, PROMPTS).text
+    for path in (PROMPTS / "answer").glob("v*.md"):
+        assert INSUFFICIENT_EVIDENCE in read_prompt(path).text, path.name
 
 
 def test_the_newest_version_is_the_default() -> None:
