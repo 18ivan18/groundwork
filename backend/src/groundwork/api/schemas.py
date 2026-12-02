@@ -164,6 +164,8 @@ class AskResponse(BaseModel):
                     "sources": [{"id": 1, **_EXAMPLE_PASSAGE}],
                     "retrieved": [_EXAMPLE_PASSAGE],
                     "timings_ms": {"retrieval": 21, "generation": 665},
+                    "model": "openai/gpt-oss-120b",
+                    "prompt_version": "answer-3",
                 }
             ]
         }
@@ -176,6 +178,10 @@ class AskResponse(BaseModel):
     sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
     retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
     timings_ms: Timings = Field(description="Where the time went.")
+    model: str | None = Field(
+        description="The model that wrote the answer; null when the relevance gate answered."
+    )
+    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
 
 
 class DocumentResponse(BaseModel):
