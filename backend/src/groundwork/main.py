@@ -55,7 +55,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     settings: Settings = app.state.settings
     logging.basicConfig(level=settings.log_level)
-    configure_tracing(settings.traces_exporter, settings.traces_file)
+    configure_tracing(
+        settings.traces_exporter,
+        settings.traces_file or settings.data_dir / "traces" / "spans.jsonl",
+    )
     pool = None
     embedder: Embedder | None = None
     router: LLMRouter | None = None

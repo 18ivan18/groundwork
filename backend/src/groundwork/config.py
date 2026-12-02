@@ -55,7 +55,8 @@ class Settings(BaseSettings):
 
     # jsonl writes every span to TRACES_FILE; console prints them; none records nothing.
     traces_exporter: Literal["jsonl", "console", "none"] = "jsonl"
-    traces_file: Path = Path("./data/traces/spans.jsonl")
+    # Empty: DATA_DIR/traces/spans.jsonl.
+    traces_file: Path | None = None
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -63,6 +64,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @field_validator("traces_file", mode="before")
+    @classmethod
+    def empty_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     @model_validator(mode="after")
     def check_consistency(self) -> Self:
