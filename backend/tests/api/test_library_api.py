@@ -6,7 +6,7 @@ from pathlib import Path
 from api_helpers import as_user
 from upload_harness import TEXT, Harness
 
-from groundwork.domain.models import Access
+from groundwork.domain.models import Access, Chunk, DocumentMeta
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever
 from groundwork.retrieval.sparse import SparseCache
@@ -202,15 +202,43 @@ def test_a_file_another_document_still_names_is_kept(harness: Harness) -> None:
     assert len(list(harness.uploads_dir.iterdir())) == 1
 
 
-def test_a_protected_collection_needs_an_admin(harness: Harness) -> None:
-    doc_id = upload(harness, "alice", collection="sec-10k")
-    asyncio.run(harness.store.protect_collection("sec-10k"))
+def corpus_document(harness: Harness) -> str:
+    """A document a corpus sync stored, readable by everyone."""
+    meta = DocumentMeta(
+        title="Handbook",
+        collection_id="northwind",
+        doc_type="policy",
+        doc_date=None,
+        filename="handbook.md",
+        access_groups=("everyone",),
+    )
+    chunks = [Chunk("x", "x", "The handbook", (), None, 0, 1)]
+    vectors = FakeEmbedder().embed_documents(["The handbook"])
+    document = asyncio.run(
+        harness.store.add_corpus_document(meta, "h", chunks, vectors, manifest_key="handbook")
+    )
+    assert document is not None
+    asyncio.run(harness.store.publish())
+    return document.doc_id
 
-    by_owner = as_user(harness.app, "alice").delete(f"/api/documents/{doc_id}")
-    by_admin = as_user(harness.app, "admin").delete(f"/api/documents/{doc_id}")
 
-    assert by_owner.status_code == 403
-    assert by_admin.status_code == 204
+def test_nobody_edits_or_deletes_a_corpus_document_not_even_an_admin(harness: Harness) -> None:
+    doc_id = corpus_document(harness)
+    mine = upload(harness, "alice", collection="northwind")
+    admin, alice = as_user(harness.app, "admin"), as_user(harness.app, "alice")
+
+    detail = admin.get(f"/api/documents/{doc_id}").json()
+    edit = admin.patch(f"/api/documents/{doc_id}", json={"title": "Renamed"})
+    delete = admin.delete(f"/api/documents/{doc_id}")
+    bulk = admin.post("/api/documents/delete", json={"doc_ids": [mine, doc_id]})
+
+    assert (detail["can_edit"], detail["can_delete"]) == (False, False)
+    assert (edit.status_code, delete.status_code, bulk.status_code) == (403, 403, 403)
+    assert titles(harness, "admin") == ["Handbook", "notes.txt"]
+    # Anyone else may not change it at all, so it is "not found" to them, as for any document
+    # that is not theirs. An upload in the same collection is its owner's to delete.
+    assert alice.patch(f"/api/documents/{doc_id}", json={"title": "x"}).status_code == 404
+    assert alice.delete(f"/api/documents/{mine}").status_code == 204
 
 
 def test_bulk_delete_reports_what_it_could_not_delete(harness: Harness) -> None:

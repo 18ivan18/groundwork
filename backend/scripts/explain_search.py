@@ -1,11 +1,12 @@
 """EXPLAIN ANALYZE the dense query the store runs, for docs/RETRIEVAL.md.
 
-Run from backend/: uv run python scripts/explain_search.py [--index NAME] [--query TEXT]
+Run from backend/: uv run python scripts/explain_search.py [--eval] [--index NAME] [--query TEXT]
 
-Prints, for one index (the active one unless --index names another):
-1. the plain top-20 query,
-2. the same with a selective collection filter and pgvector's iterative scan,
-3. the plain query at three hnsw.ef_search values, with the overlap of their results,
+Prints, for one index (the active one unless --index names another; with --eval, an index the
+last eval run left in the eval database):
+1. the plain top-20 query, with the settings the store gives a search,
+2. the same with a selective collection filter,
+3. the plain query at four hnsw.ef_search values, with the overlap of their results,
 4. with --questions FILE, HNSW's top 20 against exact search for every question in the file,
 5. a search on a pooled connection after at least twelve others, as the API runs it: psycopg
    prepares a query on its fifth run, and after five custom plans Postgres may plan it
@@ -26,6 +27,7 @@ from psycopg import AsyncClientCursor, AsyncConnection
 
 from groundwork.config import Settings
 from groundwork.container import build_embedder
+from groundwork.db.databases import eval_database_url
 from groundwork.db.pool import open_pool
 from groundwork.domain.models import UNRESTRICTED, SearchFilters
 from groundwork.retrieval.indexes import active_index, get_index
@@ -74,15 +76,21 @@ SAMPLE_QUESTIONS = [
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--index")
+    parser.add_argument(
+        "--eval", action="store_true", help="Read the eval database. Needs --index."
+    )
     parser.add_argument("--query", default="How many weeks of parental leave do employees get?")
     parser.add_argument("--collection", default="northwind")
     parser.add_argument("--questions", type=Path, help="Compare HNSW with exact search on these.")
     args = parser.parse_args()
+    if args.eval and not args.index:
+        parser.error("--eval needs --index: no index is active in the eval database")
 
     settings = Settings()
+    database_url = eval_database_url(settings.database_url) if args.eval else settings.database_url
     embedder = build_embedder(settings)
     vector = embedder.embed_query(args.query)
-    pool = await open_pool(settings.database_url)
+    pool = await open_pool(database_url)
     try:
         index = await (get_index(pool, args.index) if args.index else active_index(pool))
         assert index is not None, "no such index"
@@ -97,16 +105,20 @@ async def main() -> None:
         # SET LOCAL ends with it, and nothing is prepared: a prepared statement keeps its plan
         # when settings change.
         async with await AsyncConnection.connect(
-            settings.database_url, autocommit=True, prepare_threshold=None
+            database_url, autocommit=True, prepare_threshold=None
         ) as connection:
             await register_vector_async(connection)
             await connection.execute(plain_sql, plain)  # warm the cache
             print("## 1. Top 20, no filter\n")
-            print(await explain(connection, plain_sql, plain))
-
-            print(f"\n## 2. Top 20 in {args.collection}, iterative scan\n")
             async with connection.transaction():
-                await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                for setting in store.search_settings(N):
+                    await connection.execute(setting)
+                print(await explain(connection, plain_sql, plain))
+
+            print(f"\n## 2. Top 20 in {args.collection}\n")
+            async with connection.transaction():
+                for setting in store.search_settings(N, SearchFilters()):
+                    await connection.execute(setting)
                 print(await explain(connection, filtered_sql, filtered))
             async with connection.transaction():
                 await connection.execute("SET LOCAL hnsw.iterative_scan = off")
@@ -115,7 +127,7 @@ async def main() -> None:
 
             print("\n## 3. hnsw.ef_search\n")
             exact = await exact_ids(connection, plain_sql, plain)
-            for ef in (10, 40, 100):
+            for ef in (10, 40, 100, 400):
                 async with connection.transaction():
                     await connection.execute(f"SET LOCAL hnsw.ef_search = {ef}")
                     plan = await explain(connection, plain_sql, plain)
@@ -126,7 +138,10 @@ async def main() -> None:
 
         if args.questions:
             # Through the store, as the app searches: each search is its own transaction.
-            exact_store = PgVectorStore(pool, index, exact=True)
+            # Exact search has a pool of its own: on a shared connection the prepared plan of one
+            # would be reused for the other, and the two would agree whatever the graph does.
+            exact_pool = await open_pool(database_url)
+            exact_store = PgVectorStore(exact_pool, index, exact=True)
             lines = args.questions.read_text().splitlines()
             questions = [json.loads(line)["question"] for line in lines if line.strip()]
             overlaps = []
@@ -140,6 +155,7 @@ async def main() -> None:
                     for hit in await exact_store.search(query, N, access=UNRESTRICTED)
                 }
                 overlaps.append(len(approximate & exact_hits))
+            await exact_pool.close()
             differ = sum(overlap < N for overlap in overlaps)
             print(
                 f"\n## 4. HNSW against exact search, {len(questions)} questions\n\n"
@@ -149,13 +165,15 @@ async def main() -> None:
 
         print("\n## 5. A search on a pooled connection after many others\n")
         async with pool.connection() as connection:
-            # As the API runs it: psycopg prepares the statement on its fifth run, and Postgres
-            # may switch to a generic plan from the sixth.
+            # As the API runs it, each search in its own transaction with the store's settings.
             # psycopg prepares on the fifth run; Postgres weighs a generic plan after five custom
             # plans of the prepared statement. Twelve runs get past both.
             for question in SAMPLE_QUESTIONS * 2:
                 sql, params = store.search_sql(embedder.embed_query(question), N)
-                await connection.execute(sql, params)
+                async with connection.transaction():
+                    for setting in store.search_settings(N):
+                        await connection.execute(setting)
+                    await connection.execute(sql, params)
             cursor = await connection.execute(
                 "SELECT name, generic_plans, custom_plans FROM pg_prepared_statements "
                 "WHERE statement LIKE %s",
@@ -167,8 +185,11 @@ async def main() -> None:
             literal = [str(v.tolist()) if isinstance(v, np.ndarray) else v for v in params]
             client = AsyncClientCursor(connection)
             execute = f"EXECUTE {name}(" + ", ".join(["%s"] * len(literal)) + ")"
-            await client.execute(f"EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) {execute}", literal)
-            print(plan_text(await client.fetchall()))
+            async with connection.transaction():
+                for setting in store.search_settings(N):
+                    await connection.execute(setting)
+                await client.execute(f"EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) {execute}", literal)
+                print(plan_text(await client.fetchall()))
     finally:
         await pool.close()
 

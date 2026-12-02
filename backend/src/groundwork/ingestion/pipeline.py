@@ -1,4 +1,4 @@
-"""Ingestion steps from a file to the index, shared by the corpus script and uploads."""
+"""Ingestion steps from a file to the index, shared by corpus sync, uploads and the evals."""
 
 import asyncio
 from collections.abc import Callable
@@ -131,8 +131,9 @@ async def ingest_file(
     chunk_tokens: int,
     chunk_overlap: int,
 ) -> IngestResult:
-    """Chunk, embed and store a file, unless the store already holds it. Does not bump the
-    index's generation: the caller does that once, after its last file."""
+    """Chunk, embed and store a file, unless the store already holds it. It gets no manifest key,
+    so a corpus sync leaves it alone. Does not publish: the caller does that once, after its last
+    file."""
     raw = path.read_bytes()
     digest = content_hash(raw)
     if doc_id := await store.find_document(digest, meta):

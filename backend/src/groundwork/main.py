@@ -64,6 +64,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings, PgVectorStore(pool, index), app.state.users, PgJobQueue(pool)
             )
         container: Container = app.state.container
+        # What a process that died before publishing wrote, in every index: a sync also takes
+        # documents out of the ones the app does not search.
+        await container.store.publish_all()
         services = build_services(settings, container.store, embedder, llm=llm, jobs=container.jobs)
         app.state.qa_service = services.qa
         app.state.upload_service = services.uploads

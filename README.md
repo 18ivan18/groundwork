@@ -22,20 +22,31 @@ docker compose up --build
 
 Open <http://localhost:8080>. The API docs are at <http://localhost:8080/api/docs>.
 
-The first start builds the images and queues the corpora; the `worker` service indexes them over
-the next few minutes, and the Library fills as it goes. Later starts take about 10 seconds.
-Uploads and the index live in the `data` volume, so `docker compose down` keeps them and
-`docker compose down -v` removes them.
+The first start builds the images, downloads the corpora (see [Corpora](#corpora)) and indexes them.
+Later starts take about 10 seconds. `docker compose down` keeps the volumes and `docker compose down -v`
+removes them, uploads included:
+
+| Volume | Holds | If it is deleted |
+|---|---|---|
+| `pgdata` | The Postgres database: every document, uploads included, with its chunks and vectors | The next start indexes the corpora again. Uploads are gone from the library and must be uploaded again |
+| `data` | The corpora (`raw/`), the original files of uploads (`uploads/`) and the saved BM25 indexes (`bm25/`) | The corpora are downloaded and BM25 is built again. Uploads stay searchable, but their original files are gone |
+| `ollama` | Models for the optional local LLM | They must be pulled again |
+
+After restoring a database from a backup, restart the API (`docker compose restart api`). It may hold a
+BM25 index in memory that includes writes the backup doesn't have, and starting publishes any writes the
+backup holds unpublished.
 
 ### Local development
 
-Settings come from the same `.env` in the repository root. Requires [uv](https://docs.astral.sh/uv/)
-and Node 22.
+Settings come from the same `.env` in the repository root. Requires Docker for Postgres,
+[uv](https://docs.astral.sh/uv/) and Node 22.
 
 ```bash
+docker compose up -d --wait db      # Postgres on port 5434, as in DATABASE_URL
 cd backend
 uv sync
-uv run python scripts/ingest.py --work       # queue the corpora and index them here
+uv run alembic upgrade head         # applies the migrations
+uv run python scripts/ingest.py     # downloads the locked corpora version on the first run
 uv run python -m groundwork.ingestion.worker  # in its own terminal: indexes uploads
 uv run uvicorn groundwork.main:create_app --factory
 
@@ -43,6 +54,43 @@ cd frontend          # in a second terminal
 npm install
 npm run dev          # http://localhost:5173, with /api proxied to port 8000
 ```
+
+### Corpora
+
+The corpora are not in git (D27 in `docs/DECISIONS.md`). All collections are published together as
+a **corpora version**: the tarball `corpora-vN.tar.gz`, with each collection's manifest inside, on
+the GitHub Release `corpora-vN`. `backend/conf/corpora.lock.json` names the version the code expects,
+with its URL and sha256; the scripts read it from `conf/` under the working directory (`backend/`, or
+`/app` in the image) and stop if it is missing. `scripts/ingest.py` and the eval scripts download the
+locked version into `backend/data/raw/` (ignored by git), check the sha256 and unpack it, then record
+the version and every file's sha256 in `data/raw/.corpora-version.json`. They make no request when
+the local copy already matches.
+
+They never replace or delete local changes. If a file in `data/raw/` differs from the record, is
+missing, or a file was added, they stop and list them: move the edits out, or pack and publish them as
+a new corpora version. A `data/raw/` from before the record is kept and recorded if it matches the
+locked version byte for byte, and refused otherwise. To iterate on Northwind meanwhile, run with
+`GROUNDWORK_CORPORA=local`: nothing is checked, the scripts say so loudly, and the results must not be
+labelled with a corpora version.
+
+To make a new corpora version (maintainer only), from `backend/`:
+
+```bash
+uv run python scripts/build_corpora.py N     # fetches upstream; needs SEC_USER_AGENT; Northwind from data/raw/
+gh release create corpora-vN <tarball> ...   # the command the script prints; publishing is manual
+```
+
+Then write the version, the asset's URL
+(`https://github.com/18ivan18/groundwork/releases/download/corpora-vN/corpora-vN.tar.gz`) and the
+printed sha256 into `conf/corpora.lock.json`. A new corpora version needs an
+eval rerun unless the script reports it byte-identical to the local corpora. The CI gate fails until
+`eval/baseline.json` names the new version: `uv run python eval/run_eval.py --ci --update-baseline`
+rewrites it, and the change is reviewed with the lock.
+
+The retrieval eval and the gate empty and rebuild their own database, the app's name plus `_eval`, so
+run one at a time: a second run would empty it under the first. Test and `_eval` databases made before
+corpus sync have an older form of migration 0001, which Alembic counts as applied, and must be dropped once
+(`dropdb`). The app's database must be recreated too: see "Updating an existing Docker install" below.
 
 ## Configuration
 
@@ -60,8 +108,9 @@ a change to `.env`, followed by a restart:
 
 ```mermaid
 flowchart TD
-    subgraph Ingestion["Ingestion (worker service, jobs from Postgres)"]
-        U[Upload or corpus] --> J[(Job queue)] --> F[File] --> L[Loader] --> S[Section detection] --> C[Chunker] --> E[Embedder]
+    subgraph Ingestion["Ingestion (uploads: worker service, jobs from Postgres; corpora: corpus sync)"]
+        U[Upload] --> J[(Job queue)] --> F[File]
+        R[Corpora] --> F --> L[Loader] --> S[Section detection] --> C[Chunker] --> E[Embedder]
         E --> V[(Postgres + pgvector: documents, chunks, vectors)]
         V --> B[(BM25 per index, rebuilt when its generation moves)]
     end
@@ -102,8 +151,8 @@ flowchart TD
 | **Citations checked on the server** | The model's citations are parsed, invalid numbers dropped, the rest renumbered. No valid citation counts as no answer. | A correct answer with no parsable citation is discarded |
 | **Two no-evidence layers** | A similarity gate stops off-topic questions without calling the LLM, and the model can refuse the rest | The gate cannot catch in-domain questions (see below) |
 | **Title and section added to indexed text** | Filings say "the Company", so chunks had no link to the company a question names. Stored and cited text stays verbatim. | Slightly more text to embed |
-| **SEC EDGAR filings as the corpus** | Real, relevant and public domain, so they can be committed | See the limitations on their age |
-| **Uploads and the corpus as jobs in Postgres** (D21) | Embedding is slow, so the request returns at once and the UI polls. A separate worker claims jobs with `SKIP LOCKED`; a heartbeat lets a job whose worker died be taken back, retried with backoff, then marked `dead` | One more service. No broker: Postgres is already there, and the job rate is a few per minute, far below where a table queue strains |
+| **SEC EDGAR filings as the corpus** | Real, relevant and public domain | See the limitations on their age. Kept out of git, in a versioned Release (D27) |
+| **Uploads as jobs in Postgres** (D21) | Embedding is slow, so the request returns at once and the UI polls. A separate worker claims jobs with `SKIP LOCKED`; a heartbeat lets a job whose worker died be taken back, retried with backoff, then marked `dead`. The corpora are synced by `ingest` before the API starts, not queued | One more service. No broker: Postgres is already there, and the job rate is a few per minute, far below where a table queue strains |
 | **Vite, React, shadcn/ui, TanStack Query** | Components live in the repository and can be styled to the design. TanStack Query replaces hand-written loading and polling code. | Tailwind and Radix become dependencies |
 | **Models baked into the image** | No download on first start | The embedder is 65 MB and the re-ranker 129 MB. The `api` image is 1.27 GB |
 | **`sentence-transformers` and `torch` as an optional extra** | Only needed for the planned embedder comparison, and `torch` alone is about 700 MB | That provider does not work in Docker, and needs `uv sync --extra sentence-transformers` locally |
@@ -205,8 +254,20 @@ from a text passage instead, but the loader bug is still open. Each is a single 
   and its 2026 10-K (HTML). A question without a year can get both, with the period of each figure
   stated. There is no period filter yet.
 - **Formats:** TXT, Markdown, HTML (inline XBRL included) and PDF with a text layer. Scanned PDFs need OCR, which is not supported.
-- **Updating an existing Docker install:** the filings are copied into the `data` volume only when
-  it is empty, so an older volume keeps its old manifest. Run `docker compose down -v` once.
+- **Updating an existing Docker install:** a `data` volume from before the corpora left git has no
+  record of its version, so ingest stops if its files differ from the locked version. Remove only its
+  corpora, which the next start downloads again; uploads stay:
+
+  ```bash
+  docker compose build
+  docker compose run --rm --no-deps ingest rm -rf data/raw
+  docker compose up
+  ```
+
+  A `pgdata` volume from before corpus sync has an older form of migration 0001, which Alembic counts as
+  applied, so it must be recreated: `docker compose down`, then `docker volume rm groundwork_pgdata`. Uploads
+  are then gone from the library and must be uploaded again; their original files stay in the `data`
+  volume.
 - **Embedders:** a comparison of `bge-small` with Qwen3-0.6B and harrier-0.6b is planned.
 - **Tables:** in HTML a table is kept in one chunk when it fits (88% of them). A longer table, and
   most tables in the TXT filings, can lose the header row in later chunks.
@@ -228,16 +289,18 @@ cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy
 cd frontend && npm run lint && npm run typecheck && npm test
 ```
 
-- **Backend (323 tests):** loaders (TXT and HTML), chunking, sections, RRF, re-ranking, citations, prompts, settings, the QA service with
-  fakes, and the API through `TestClient`. No network or API keys needed.
-- **Frontend (38 tests):** citation rendering, retrieval details, API client errors, response schema checks and upload queue state. These are
+- **Backend (707 tests):** loaders (TXT, HTML and PDF), chunking, sections, RRF, re-ranking, citations, prompts, settings, the chunk store, corpus sync, the QA service with
+  fakes, and the API through `TestClient`. No network or API keys needed. The `db` tests need Postgres
+  (`docker compose up -d --wait db`) and are skipped without it, unless `REQUIRE_DB=1`.
+- **Frontend (46 tests):** citation rendering, retrieval details, API client errors, response schema checks and upload queue state. These are
   deliberately few. The full flow was checked by hand-written scripts in a real browser rather than
   automated tests in the repository.
 - **Retrieval quality:** `eval/run_eval.py`, run by hand, with results committed.
 - **Answer quality:** `eval/run_answer_eval.py ask` runs every question through the real LLM, paced
   under the rate limit and resumable, and saves raw answers in `eval/answer_runs/`.
   `eval/run_answer_eval.py score` checks them offline and writes `eval/answer_results.md`.
-- CI runs the backend and frontend checks and builds both Docker images on every push.
+- CI runs the backend and frontend checks, the retrieval gate (`eval/run_eval.py --ci`) and builds both
+  Docker images on every push.
 
 ## AI assistance
 

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from conftest import empty_database
 
-from groundwork.domain.models import UNRESTRICTED, DocumentMeta, content_hash
+from groundwork.domain.models import UNRESTRICTED, Chunk, DocumentMeta, content_hash
 from groundwork.ingestion.jobs import INGEST_DOCUMENT, STALE_ERROR, JobQueue, MemoryJobQueue
 from groundwork.ingestion.pg_jobs import PgJobQueue
 from groundwork.ingestion.worker import (
@@ -102,27 +102,34 @@ async def test_a_job_is_indexed_and_published(setup: Setup) -> None:
     [(document, _)] = await setup.store.documents(access=UNRESTRICTED)
     assert (document.doc_date, dict(document.metadata)) == (date(2025, 6, 30), {"team": "ops"})
     assert document.access_groups == ("everyone", "hr")
-    assert await setup.store.generation() == 1
+    assert (await setup.store.publication()).generation == 1
 
 
-async def test_the_generation_moves_once_for_a_batch(setup: Setup) -> None:
+async def test_each_upload_is_published_as_it_is_stored(setup: Setup) -> None:
+    """One upload is one job: every API worker's BM25 finds it from the next search on."""
     for i in range(3):
         await setup.enqueue(f"{TEXT} Batch {i}.", f"notes-{i}.txt")
+    worker = setup.worker()
 
-    await setup.worker().drain()
+    for expected in (1, 2, 3):
+        assert await worker.run_once()
+        publication = await setup.store.publication()
+        assert (publication.generation, publication.written_since) == (expected, False)
 
-    assert len(await setup.store.documents(access=UNRESTRICTED)) == 3
-    assert await setup.store.generation() == 1
 
+async def test_a_starting_worker_publishes_what_a_dead_one_stored(setup: Setup) -> None:
+    await setup.store.add(
+        meta(),
+        "h1",
+        [Chunk("x", "x", TEXT, (), None, 0, 1)],
+        FakeEmbedder().embed_documents([TEXT]),
+    )
+    stop = asyncio.Event()
+    stop.set()
 
-async def test_a_busy_worker_still_publishes(setup: Setup) -> None:
-    for i in range(3):
-        await setup.enqueue(f"{TEXT} Batch {i}.", f"notes-{i}.txt")
-    worker = setup.worker(publish_seconds=0)
+    await setup.worker().run(stop)
 
-    assert await worker.run_once()
-
-    assert await setup.store.generation() == 1
+    assert not (await setup.store.publication()).written_since
 
 
 async def test_a_job_survives_its_worker_dying(setup: Setup) -> None:
@@ -166,7 +173,7 @@ async def test_cancelling_during_embedding_stores_nothing(setup: Setup) -> None:
     job = await setup.queue.get(job_ids[0])
     assert job is not None and job.status == "cancelled"
     assert await setup.store.count_chunks() == 0
-    assert await setup.store.generation() == 0
+    assert (await setup.store.publication()).generation == 0
 
 
 async def test_a_cancel_that_lands_while_storing_is_undone(
@@ -188,6 +195,7 @@ async def test_a_cancel_that_lands_while_storing_is_undone(
     job = await setup.queue.get(job_id)
     assert job is not None and job.status == "cancelled"
     assert await setup.store.count_chunks() == 0
+    assert not (await setup.store.publication()).written_since
 
 
 async def test_a_file_too_short_fails_without_retrying(setup: Setup) -> None:
@@ -242,4 +250,4 @@ async def test_run_stops_when_asked(setup: Setup) -> None:
     stop.set()
     await asyncio.wait_for(running, 5)
 
-    assert await setup.store.generation() == 1
+    assert (await setup.store.publication()).generation == 1

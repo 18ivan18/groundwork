@@ -14,7 +14,7 @@ _Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", ma
 
 
 # Members read every document, private uploads included, see every user's jobs, and may edit or
-# delete any document, those in protected collections too.
+# delete any upload. Corpus documents change only through the corpora.
 ADMIN = "admin"
 
 

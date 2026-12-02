@@ -1,8 +1,11 @@
 """A chunk store in memory: exact cosine search over a list. For tests that need no database."""
 
+import asyncio
 import itertools
-from collections.abc import Sequence
-from dataclasses import replace
+import uuid
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import numpy as np
@@ -17,15 +20,14 @@ from groundwork.domain.models import (
     SearchFilters,
     make_chunk_id,
 )
-from groundwork.retrieval.indexes import IndexInfo, IndexSpec
+from groundwork.retrieval.indexes import IndexInfo, IndexSpec, Publication
 from groundwork.retrieval.store import (
+    CorpusDocument,
     DenseHit,
     DuplicateDocumentError,
     matches,
     normalized_groups,
 )
-
-_Identity = tuple[str, str, tuple[str, ...], str | None]
 
 
 def memory_index(dimension: int, name: str = "memory") -> IndexInfo:
@@ -39,28 +41,66 @@ def _unit(vector: Sequence[float]) -> np.ndarray:
     return array / norm if norm else array
 
 
+@dataclass(frozen=True)
+class _Stored:
+    document: Document
+    content_hash: str
+    # None for an upload.
+    manifest_key: str | None
+
+
+@dataclass
+class MemoryData:
+    """What a MemoryStore holds. Two stores given the same data behave like two processes on one
+    database."""
+
+    ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
+    documents: dict[str, _Stored] = field(default_factory=dict)
+    # doc_id -> its chunks and their unit vectors, in order.
+    chunks: dict[str, list[tuple[Chunk, np.ndarray]]] = field(default_factory=dict)
+    generation: int = 0
+    token: str = field(default_factory=lambda: str(uuid.uuid4()))
+    unpublished: bool = False
+    sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 class MemoryStore:
-    def __init__(self, index: IndexInfo) -> None:
+    def __init__(self, index: IndexInfo, data: MemoryData | None = None) -> None:
         self._index = index
-        self._ids = itertools.count(1)
-        self._documents: dict[_Identity, Document] = {}
-        # doc_id -> its chunks and their unit vectors, in order.
-        self._chunks: dict[str, list[tuple[Chunk, np.ndarray]]] = {}
-        self._generation = 0
-        self._protected: set[str] = set()
+        self._data = data if data is not None else MemoryData()
 
     @property
     def index(self) -> IndexInfo:
         return self._index
 
-    @staticmethod
-    def _identity(content_hash: str, meta: DocumentMeta) -> _Identity:
+    def _identical(self, content_hash: str, meta: DocumentMeta) -> list[_Stored]:
+        """The documents with these bytes, collection, groups and owner, uploads first."""
         groups = normalized_groups(meta.access_groups)
-        return (content_hash, meta.collection_id, groups, meta.owner_id)
+        identity = (content_hash, meta.collection_id, groups, meta.owner_id)
+        found = [
+            stored
+            for stored in self._data.documents.values()
+            if identity
+            == (
+                stored.content_hash,
+                stored.document.collection_id,
+                stored.document.access_groups,
+                stored.document.owner_id,
+            )
+        ]
+        return sorted(found, key=lambda stored: stored.manifest_key is not None)
 
     async def find_document(self, content_hash: str, meta: DocumentMeta) -> str | None:
-        document = self._documents.get(self._identity(content_hash, meta))
-        return document.doc_id if document and self._chunks.get(document.doc_id) else None
+        for stored in self._identical(content_hash, meta):
+            if self._data.chunks.get(stored.document.doc_id):
+                return stored.document.doc_id
+        return None
+
+    async def find_upload(self, content_hash: str, meta: DocumentMeta) -> str | None:
+        for stored in self._identical(content_hash, meta):
+            if stored.manifest_key is None and self._data.chunks.get(stored.document.doc_id):
+                return stored.document.doc_id
+        return None
 
     async def add(
         self,
@@ -68,11 +108,50 @@ class MemoryStore:
         content_hash: str,
         chunks: Sequence[Chunk],
         embeddings: Sequence[Sequence[float]],
+        *,
+        publish: bool = False,
     ) -> Document:
+        uploads = [s for s in self._identical(content_hash, meta) if s.manifest_key is None]
+        existing = uploads[0].document if uploads else None
+        document = self._store(meta, content_hash, chunks, embeddings, existing, None)
+        if publish:
+            self._publish()
+        return document
+
+    async def add_corpus_document(
+        self,
+        meta: DocumentMeta,
+        content_hash: str,
+        chunks: Sequence[Chunk],
+        embeddings: Sequence[Sequence[float]],
+        *,
+        manifest_key: str,
+    ) -> Document | None:
+        uploaded = await self.find_upload(content_hash, meta) is not None
+        existing: Document | None = None
+        for item in await self.corpus_documents():
+            if (item.document.collection_id, item.key) == (meta.collection_id, manifest_key):
+                current = item.is_current(content_hash, meta)
+                if not current or (uploaded and item.in_index):
+                    await self.remove_corpus_documents([item.document.doc_id])
+                else:
+                    existing = item.document
+        if uploaded:
+            return None
+        return self._store(meta, content_hash, chunks, embeddings, existing, manifest_key)
+
+    def _store(
+        self,
+        meta: DocumentMeta,
+        content_hash: str,
+        chunks: Sequence[Chunk],
+        embeddings: Sequence[Sequence[float]],
+        document: Document | None,
+        manifest_key: str | None,
+    ) -> Document:
+        """Store the chunks of `document`, or of a new one."""
         if len(chunks) != len(embeddings):
             raise ValueError("Every chunk needs one embedding")
-        identity = self._identity(content_hash, meta)
-        document = self._documents.get(identity)
         if document is None:
             document = Document(
                 title=meta.title,
@@ -81,24 +160,49 @@ class MemoryStore:
                 doc_date=meta.doc_date,
                 filename=meta.filename,
                 metadata=dict(meta.metadata),
-                access_groups=identity[2],
+                access_groups=normalized_groups(meta.access_groups),
                 owner_id=meta.owner_id,
                 storage_path=meta.storage_path,
-                doc_id=str(next(self._ids)),
+                doc_id=str(next(self._data.ids)),
                 ingested_at=datetime.now(UTC),
             )
-            self._documents[identity] = document
-        self._chunks[document.doc_id] = [
+            self._data.documents[document.doc_id] = _Stored(document, content_hash, manifest_key)
+        self._data.chunks[document.doc_id] = [
             (
                 replace(chunk, chunk_id=make_chunk_id(document.doc_id, i), doc_id=document.doc_id),
                 _unit(embedding),
             )
             for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
         ]
+        self._data.unpublished = True
         return document
 
+    async def corpus_documents(self) -> list[CorpusDocument]:
+        return [
+            CorpusDocument(
+                stored.document,
+                key=stored.manifest_key,
+                content_hash=stored.content_hash,
+                in_index=bool(self._data.chunks.get(doc_id)),
+            )
+            for doc_id, stored in self._data.documents.items()
+            if stored.manifest_key is not None
+        ]
+
+    async def remove_corpus_documents(self, doc_ids: Sequence[str]) -> None:
+        for doc_id in doc_ids:
+            if doc_id in self._data.documents and self._data.documents[doc_id].manifest_key:
+                del self._data.documents[doc_id]
+                if self._data.chunks.pop(doc_id, []):
+                    self._data.unpublished = True
+
+    @asynccontextmanager
+    async def syncing(self) -> AsyncIterator[None]:
+        async with self._data.sync_lock:
+            yield
+
     def _by_id(self) -> dict[str, Document]:
-        return {document.doc_id: document for document in self._documents.values()}
+        return {doc_id: stored.document for doc_id, stored in self._data.documents.items()}
 
     def _passages(
         self, filters: SearchFilters | None = None, access: Access = UNRESTRICTED
@@ -106,7 +210,7 @@ class MemoryStore:
         documents = self._by_id()
         return [
             (chunk, documents[doc_id], vector)
-            for doc_id, items in sorted(self._chunks.items(), key=lambda item: int(item[0]))
+            for doc_id, items in sorted(self._data.chunks.items(), key=lambda item: int(item[0]))
             if matches(documents[doc_id], filters)
             and access.allows(documents[doc_id].access_groups)
             for chunk, vector in items
@@ -149,70 +253,93 @@ class MemoryStore:
         return sorted(
             (
                 (documents[doc_id], len(items))
-                for doc_id, items in self._chunks.items()
+                for doc_id, items in self._data.chunks.items()
                 if items and access.allows(documents[doc_id].access_groups)
             ),
             key=lambda item: (item[0].title, int(item[0].doc_id)),
         )
 
     async def document(self, doc_id: str, *, access: Access) -> tuple[Document, int] | None:
-        document = self._by_id().get(doc_id)
-        items = self._chunks.get(doc_id)
-        if document is None or not items or not access.allows(document.access_groups):
+        stored = self._data.documents.get(doc_id)
+        items = self._data.chunks.get(doc_id)
+        if stored is None or not items or not access.allows(stored.document.access_groups):
             return None
-        return document, len(items)
+        return stored.document, len(items)
 
     async def document_indexes(self, doc_id: str) -> list[str]:
-        return [self._index.name] if self._chunks.get(doc_id) else []
+        return [self._index.name] if self._data.chunks.get(doc_id) else []
 
     async def update_document(self, doc_id: str, changes: DocumentChanges) -> Document:
-        old_identity, document = next(
-            (identity, d) for identity, d in self._documents.items() if d.doc_id == doc_id
-        )
+        stored = self._data.documents.get(doc_id)
+        if stored is None or stored.manifest_key is not None:
+            raise LookupError(f"No upload {doc_id}")
+        document = stored.document
         groups = (
             normalized_groups(changes.access_groups)
             if changes.access_groups is not None
             else document.access_groups
         )
-        identity = (old_identity[0], old_identity[1], groups, old_identity[3])
-        if identity != old_identity and identity in self._documents:
+        moved = replace(document, access_groups=groups)
+        if groups != document.access_groups and any(
+            other.document.doc_id != doc_id
+            for other in self._identical(stored.content_hash, moved)
+            if other.manifest_key is None
+        ):
             raise DuplicateDocumentError("The same file is already stored for these groups.")
         updated = replace(
-            document,
+            moved,
             title=changes.title if changes.title is not None else document.title,
             doc_type=changes.doc_type if changes.doc_type is not None else document.doc_type,
             doc_date=changes.doc_date if changes.doc_date is not None else document.doc_date,
-            access_groups=groups,
         )
-        del self._documents[old_identity]
-        self._documents[identity] = updated
+        self._data.documents[doc_id] = replace(stored, document=updated)
+        if self._data.chunks.get(doc_id):
+            self._data.unpublished = True
         return updated
 
     async def delete_document(self, doc_id: str) -> None:
-        self._documents = {k: d for k, d in self._documents.items() if d.doc_id != doc_id}
-        self._chunks.pop(doc_id, None)
+        stored = self._data.documents.get(doc_id)
+        if stored is None or stored.manifest_key is not None:
+            return
+        del self._data.documents[doc_id]
+        if self._data.chunks.pop(doc_id, []):
+            self._data.unpublished = True
 
     async def storage_path_in_use(self, storage_path: str) -> bool:
-        return any(d.storage_path == storage_path for d in self._documents.values())
+        return any(
+            stored.document.storage_path == storage_path for stored in self._data.documents.values()
+        )
 
-    async def protected_collections(self) -> frozenset[str]:
-        return frozenset(self._protected)
-
-    async def protect_collection(self, collection_id: str) -> None:
-        self._protected.add(collection_id)
+    async def is_corpus_document(self, doc_id: str) -> bool:
+        stored = self._data.documents.get(doc_id)
+        return stored is not None and stored.manifest_key is not None
 
     async def count_chunks(self) -> int:
-        return sum(len(items) for items in self._chunks.values())
+        return sum(len(items) for items in self._data.chunks.values())
 
     async def count_documents(self) -> int:
-        return sum(bool(items) for items in self._chunks.values())
+        return sum(bool(items) for items in self._data.chunks.values())
 
     async def count_document_chunks(self, doc_id: str) -> int:
-        return len(self._chunks.get(doc_id, []))
+        return len(self._data.chunks.get(doc_id, []))
 
-    async def generation(self) -> int:
-        return self._generation
+    async def publication(self) -> Publication:
+        return Publication(self._data.generation, self._data.token, self._data.unpublished)
 
-    async def bump_generation(self) -> int:
-        self._generation += 1
-        return self._generation
+    async def publish(self) -> int | None:
+        return self._publish()
+
+    async def publish_all(self) -> dict[str, int]:
+        generation = self._publish()
+        return {} if generation is None else {self._index.name: generation}
+
+    async def vacuum(self) -> None:
+        """Nothing to do: a removed chunk leaves nothing behind."""
+
+    def _publish(self) -> int | None:
+        if not self._data.unpublished:
+            return None
+        self._data.generation += 1
+        self._data.token = str(uuid.uuid4())
+        self._data.unpublished = False
+        return self._data.generation

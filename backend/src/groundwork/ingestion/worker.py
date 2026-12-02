@@ -2,17 +2,17 @@
 
 Runs as its own service (`python -m groundwork.ingestion.worker`), so an upload keeps going while
 the API restarts, and any number of workers can share the queue. A job names a file under
-DATA_DIR and the metadata to store it with; the API (uploads) and scripts/ingest.py (the corpus)
-enqueue them.
+DATA_DIR and the metadata to store it with; the API enqueues one per upload. The corpora are not
+queued: scripts/ingest.py syncs them (ingestion/sync.py).
 
 While a job runs, a heartbeat records its progress every few seconds. The heartbeat is also how a
 cancel arrives: the embedding loop checks for it between batches and stops. Storing is
 idempotent (the store upserts a document and its chunks), so two workers that index the same
 file, or a worker that was taken for dead but was only slow, store it once.
 
-The index's generation, which makes every API worker reload BM25, moves when the worker runs
-out of work, or 30 seconds after it stored something, rather than after every file: a corpus
-ingest of 200 files rebuilds BM25 a handful of times, not 200.
+Each upload is published as it is stored, so every API worker's BM25 finds it from the next
+search on. Writes that a worker which died before publishing left are published when a worker or
+the API starts.
 """
 
 import asyncio
@@ -21,7 +21,6 @@ import logging
 import os
 import signal
 import socket
-import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -106,8 +105,6 @@ class IngestWorker:
         stale_after: float = 60.0,
         poll_seconds: float = 1.0,
         backoff: Callable[[int], float] = retry_delay,
-        publish_seconds: float = 30.0,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._queue = queue
         self._store = store
@@ -120,45 +117,29 @@ class IngestWorker:
         self._stale_after = stale_after
         self._poll_seconds = poll_seconds
         self._backoff = backoff
-        # Documents stored since the generation last moved, and when the first of them was.
-        self._unpublished = False
-        self._unpublished_since = 0.0
-        self._publish_seconds = publish_seconds
-        self._clock = clock
 
     async def run(self, stop: asyncio.Event) -> None:
         """Work until `stop` is set; a job in progress is finished first."""
         logger.info("Worker %s started", self.worker_id)
+        await self._store.publish_all()
         while not stop.is_set():
             if not await self.run_once():
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), self._poll_seconds)
-        await self.publish()
 
     async def drain(self) -> None:
-        """Run every due job, then publish. For tests and one-off runs."""
+        """Run every due job. For tests and one-off runs."""
         while await self.run_once():
             pass
 
     async def run_once(self) -> bool:
-        """Take back stale jobs, then run one job. False when there was none to run, after
-        publishing what earlier jobs stored."""
+        """Take back stale jobs, then run one job. False when there was none to run."""
         await self._queue.reap_stale(self._stale_after)
         job = await self._queue.claim(self.worker_id)
         if job is None:
-            await self.publish()
             return False
         await self._run(job)
-        # A queue that never empties still publishes, at most this long after a store.
-        if self._clock() - self._unpublished_since >= self._publish_seconds:
-            await self.publish()
         return True
-
-    async def publish(self) -> None:
-        if self._unpublished:
-            generation = await self._store.bump_generation()
-            self._unpublished = False
-            logger.info("Generation %s", generation)
 
     async def _run(self, job: Job) -> None:
         state = _Progress()
@@ -238,14 +219,15 @@ class IngestWorker:
             raise PermanentFailure(TOO_SHORT_ERROR)
         # Asked now, not at the next heartbeat: a cancelled job must store nothing.
         await self._check(job_id, state)
-        document = await self._store.add(meta, digest, prepared.chunks, prepared.embeddings)
+        document = await self._store.add(
+            meta, digest, prepared.chunks, prepared.embeddings, publish=True
+        )
         # A cancel (a delete of the document, say) that landed while this stored: undo it.
         current = await self._queue.get(job_id)
         if current is not None and current.cancel_requested:
             await self._store.delete_document(document.doc_id)
+            await self._store.publish_all()
             raise Cancelled
-        if not self._unpublished:
-            self._unpublished, self._unpublished_since = True, self._clock()
         return document.doc_id, len(prepared.chunks)
 
 

@@ -1,11 +1,13 @@
 # Retrieval on Postgres
 
 How the dense query runs on pgvector, measured on the evaluation's 400-token index: 4,800 chunks
-from 205 documents in four collections, `bge-small-en-v1.5` (384 dimensions), pgvector 0.8.7,
-HNSW with `m = 16`, `ef_construction = 64`. Every number here comes from
+from the 205 documents of `corpora-v1` in four collections, `bge-small-en-v1.5` (384 dimensions),
+pgvector 0.8.7, HNSW with `m = 16`, `ef_construction = 64`, every search at `hnsw.ef_search = 400`
+(D29) unless a table says otherwise. Every number here comes from
 
 ```sh
-uv run python scripts/explain_search.py --index eval-window-400-header-bge-small \
+uv run python eval/run_eval.py    # leaves its indexes in the eval database
+uv run python scripts/explain_search.py --eval --index window-400-header-bge-small \
     --questions eval/questions.jsonl
 ```
 
@@ -34,18 +36,20 @@ are parameters (see [Prepared statements](#prepared-statements)).
 ## 1. No filter: the HNSW index
 
 ```
-Sort (actual time=0.404..0.406 rows=20 loops=1)
-  ->  Hash Join (actual time=0.330..0.388 rows=20 loops=1)
-        ->  Limit (actual time=0.244..0.298 rows=20 loops=1)
-              ->  Index Scan using chunks_hnsw_4 on chunks c (actual time=0.244..0.296 rows=20 loops=1)
+Sort (actual time=1.847..1.849 rows=20 loops=1)
+  ->  Hash Join (actual time=1.789..1.839 rows=20 loops=1)
+        ->  Limit (actual time=1.721..1.767 rows=20 loops=1)
+              ->  Index Scan using chunks_hnsw_3 on chunks c (actual time=1.721..1.765 rows=20 loops=1)
                     Order By: ((embedding)::vector(384) <=> <query>::vector(384))
-                    Buffers: shared hit=604
-        ->  Hash (actual time=0.084..0.084 rows=205 loops=1)
-              ->  Seq Scan on documents d (actual time=0.003..0.028 rows=205 loops=1)
-Execution Time: 0.420 ms
+        ->  Hash (actual time=0.065..0.065 rows=205 loops=1)
+              ->  Seq Scan on documents d (actual time=0.003..0.029 rows=205 loops=1)
+Execution Time: 1.865 ms
 ```
 
-A sequential scan of the same chunks takes about 10 ms, and grows with the table.
+The eval database holds three indexes, 20,280 chunks. **In the app's database, with only the
+default index's 4,800 chunks, the planner reads every chunk instead** and sorts them: exact search,
+about 7.5 ms (section 4). The graph's estimated cost grows with `ef_search`; there it passed the
+scan's somewhere between 100 and 120. As the table grows, the graph comes back.
 
 ## 2. A selective filter: exact search, chosen by the planner
 
@@ -70,7 +74,8 @@ setting.
 
 ## 3. `hnsw.ef_search`
 
-The share of exact search's top 20 that HNSW returns, for one question:
+The share of exact search's top 20 that HNSW returns, for one question on one build (section 4 has
+all the questions, and several builds):
 
 | `ef_search` | Shared with exact | Time |
 |---|---|---|
@@ -78,15 +83,71 @@ The share of exact search's top 20 that HNSW returns, for one question:
 | 40 (default) | 19 / 20 | 0.43 ms |
 | 100 | 19 / 20 | 1.63 ms |
 
-`ef_search` must be at least the limit (20) to fill it from the graph alone. The default is
-kept.
+That was one question. Over all of them pgvector's default of 40 lost documents (section 4), so
+**every search sets `hnsw.ef_search` to 400** (D29), or to the number of candidates when that is
+larger, up to pgvector's limit of 1000: without an iterative scan the graph returns at most
+`ef_search` rows. Filtered
+searches do the same and keep their iterative scan. The setting is `SET LOCAL`, so it ends with
+the search's transaction. Exact search doesn't use the graph, so it is never set there.
+
+An unfiltered search can return fewer rows than it asked for when it wants more than 1000, or
+when some of the rows the graph finds were deleted and not yet vacuumed. The second is true at 20
+candidates too. A corpus sync vacuums `chunks` after publishing, with `INDEX_CLEANUP ON`: a plain
+`VACUUM` skips the indexes when under 2% of the table's pages hold deleted rows, so a few deleted
+documents would stay in the graph. Between a removal and the end of that sync's vacuum, and after
+any other delete until autovacuum cleans the graph, a search can still return too few.
 
 ## 4. HNSW against exact search, all 126 questions
 
-Searched through the store, as the app does, with the default `ef_search`: **the top 20 is
-identical for 123 questions**; the other 3 share 18 or 19 of 20. On this corpus HNSW changes
-nothing measurable: the retrieval eval's Success@6 matches Chroma's in every row (see
-`eval/decisions.md`), and the CI gate uses exact search anyway so the graph cannot make it flaky.
+**At `ef_search = 400`**, on the eval's 400-token index, where the planner uses the graph: the top
+20 is identical for 120 of 126 questions; the other 6 share at least 13 of 20. Dense search alone
+finds Northwind at S@6 1.00 at every chunk size in `eval/results.md`.
+
+What follows was measured before D29. Searched through the store with the default `ef_search` of 40, on the last full eval's 400-token
+index: **the top 20 is identical for 90 questions**; the other 36 differ, at worst sharing none (mean
+18.3 of 20 shared). An earlier version of this section said 123. That was wrong: the script ran both
+searches on one connection pool, where the prepared plan of one was reused for the other (the first
+trap below), so it compared a search with itself. Each has its own pool now.
+
+pgvector builds a partly random graph, so every build gives other numbers. The same stored vectors,
+one graph per row below, dense search alone, Success@6. "Northwind" is the collection the graph
+loses most: for some questions none of its documents are reached.
+
+| Chunk tokens | Northwind, exact | Northwind, HNSW, 11 rebuilds | Top 20 identical |
+|---|---|---|---|
+| 200 | 1.00 | 0.46 to 0.81 | 74 to 79 of 126 |
+| 300 | 1.00 | 0.62 to 0.81 | 81 to 91 of 126 |
+| 400 | 1.00 | 0.69 to 0.92 | 86 to 94 of 126 |
+
+`ef_search` on four more builds at 400 tokens, with sequential scans off so that the graph is used,
+on a table of only ids and vectors:
+
+| `ef_search` | Northwind | Top 20 identical | Time per query |
+|---|---|---|---|
+| 40 (default) | 0.73 to 0.88 | 86 to 90 of 126 | 0.8 to 0.9 ms |
+| 100 | 0.88 to 0.92 | 104 to 106 | 1.0 to 1.1 ms |
+| 200 | 0.92 | 115 to 116 | 1.1 to 1.3 ms |
+| 400 | 1.00 | 120 to 122 | 1.6 to 1.9 ms |
+
+**On the real `chunks` table the planner doesn't use the graph at 400.** The app's unfiltered search
+over the 4,800 chunks of the default index, freshly ingested:
+
+| `ef_search` | Plan | Top 20 identical | Median |
+|---|---|---|---|
+| 40 (default) | graph | 92 of 126 | 1.1 ms |
+| 100 | graph, forced | 104 | 1.1 ms |
+| 200 | graph, forced | 115 | 1.3 ms |
+| 400 | graph, forced | 119 | 1.6 ms |
+| 400 | sequential scan, the planner's choice | 126 (exact) | 7.5 ms |
+
+It chose the graph at each setting tried up to 100 and the scan from 120 up, because the graph's
+estimated cost grows with `ef_search`. A larger table would move that point.
+
+A larger graph (`m = 32`, `ef_construction = 200`) at `ef_search` 40 gave 0.96 and 109 to 114. The
+iterative scan changes nothing here, because 20 rows are found without it. After fusion and
+re-ranking, Success@6 was the same on Chroma (M1) and in both full runs on pgvector, because BM25 finds
+what the graph misses. The relevance gate reads the best dense similarity, so it is affected. The CI gate
+searches exactly.
 
 ## Prepared statements
 
@@ -98,7 +159,8 @@ Postgres may switch to one generic plan, planned without the parameter values:
   (D19; `tests/unit/test_indexes.py` checks a forced generic plan).
 - **With the limit as a parameter**, Postgres judged the generic plan worse and kept re-planning
   every search (7 custom plans, 0 generic). Written in, it settles on a generic plan that still
-  uses the index, and planning is skipped. A search after 259 others on one pooled connection:
+  uses the index, and planning is skipped. A search after 259 others on one pooled connection, at
+`ef_search` 40 (at 400 the eval's 400-token index gives the same plan, 128 generic):
 
 ```
 Prepared as _pg3_0: 5 custom plans, then 254 generic.

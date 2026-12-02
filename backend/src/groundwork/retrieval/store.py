@@ -5,8 +5,9 @@ that need no database; the contract tests in tests/unit/test_store.py run agains
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, fields
+from typing import Any, Protocol
 
 from groundwork.domain.models import (
     Access,
@@ -16,7 +17,7 @@ from groundwork.domain.models import (
     DocumentMeta,
     SearchFilters,
 )
-from groundwork.retrieval.indexes import IndexInfo
+from groundwork.retrieval.indexes import IndexInfo, Publication
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,28 @@ class DenseHit:
 def normalized_groups(groups: Sequence[str]) -> tuple[str, ...]:
     """Sorted and without duplicates, as the documents table stores them."""
     return tuple(sorted(set(groups)))
+
+
+def _tags(meta: DocumentMeta) -> dict[str, Any]:
+    values = {field.name: getattr(meta, field.name) for field in fields(DocumentMeta)}
+    values["metadata"] = dict(meta.metadata)
+    values["access_groups"] = normalized_groups(meta.access_groups)
+    return values
+
+
+@dataclass(frozen=True)
+class CorpusDocument:
+    """A document stored by a corpus sync. Its collection and key identify it."""
+
+    document: Document
+    key: str
+    content_hash: str
+    # Whether this index holds its chunks: another index may hold them instead.
+    in_index: bool
+
+    def is_current(self, content_hash: str, meta: DocumentMeta) -> bool:
+        """Whether it was stored from these bytes and tags, access groups included."""
+        return self.content_hash == content_hash and _tags(self.document) == _tags(meta)
 
 
 def matches(document: Document, filters: SearchFilters | None) -> bool:
@@ -62,7 +85,11 @@ class ChunkStore(Protocol):
 
     async def find_document(self, content_hash: str, meta: DocumentMeta) -> str | None:
         """The id of the document with these bytes, collection, groups and owner, if this index
-        holds its chunks."""
+        holds its chunks: an upload if there is one, else a corpus document."""
+        ...
+
+    async def find_upload(self, content_hash: str, meta: DocumentMeta) -> str | None:
+        """As `find_document`, but never a corpus document."""
         ...
 
     async def add(
@@ -71,10 +98,44 @@ class ChunkStore(Protocol):
         content_hash: str,
         chunks: Sequence[Chunk],
         embeddings: Sequence[Sequence[float]],
+        *,
+        publish: bool = False,
     ) -> Document:
-        """Store a document and its chunks, which get their ids here: the chunk at position i
-        becomes `<doc_id>:<i>`. A document stored before keeps its tags, and its chunks in this
-        index are replaced."""
+        """Store an upload and its chunks, which get their ids here: the chunk at position i
+        becomes `<doc_id>:<i>`. One stored before keeps its tags, and its chunks in this index are
+        replaced. The same transaction records that the index has writes to publish, or with
+        `publish` publishes them."""
+        ...
+
+    async def add_corpus_document(
+        self,
+        meta: DocumentMeta,
+        content_hash: str,
+        chunks: Sequence[Chunk],
+        embeddings: Sequence[Sequence[float]],
+        *,
+        manifest_key: str,
+    ) -> Document | None:
+        """As `add`, but the corpus document of this collection and key. One stored from other
+        bytes or tags is removed from every index in the same transaction. An upload never becomes
+        a corpus document, nor the other way round.
+
+        None if this index holds an upload with the same bytes, collection, groups and owner. The
+        upload stands in: nothing is stored, and the corpus document is removed as a changed one
+        is if it has chunks in this index or was stored from other bytes or tags."""
+        ...
+
+    async def corpus_documents(self) -> list[CorpusDocument]:
+        """Every corpus document, including those only other indexes hold chunks of."""
+        ...
+
+    async def remove_corpus_documents(self, doc_ids: Sequence[str]) -> None:
+        """Remove corpus documents from every index, in one transaction that also records that
+        each index which held one has writes to publish. Ids of uploads are ignored."""
+        ...
+
+    def syncing(self) -> AbstractAsyncContextManager[None]:
+        """Held for the length of a corpus sync: another one waits, whichever index it is for."""
         ...
 
     async def search(
@@ -116,23 +177,25 @@ class ChunkStore(Protocol):
         ...
 
     async def update_document(self, doc_id: str, changes: DocumentChanges) -> Document:
-        """Change a document's tags, its chunks' copies of them included, in one transaction.
-        Raises DuplicateDocumentError when the new groups make it another stored document."""
+        """Change an upload's tags, its chunks' copies of them included, in one transaction that
+        also records that each index holding it has writes to publish. Raises
+        DuplicateDocumentError when the new groups make it another stored upload, and LookupError
+        for a corpus document, which only a corpus sync changes."""
         ...
 
     async def delete_document(self, doc_id: str) -> None:
-        """Delete the document and its chunks in every index."""
+        """Delete an upload and its chunks in every index, in one transaction that also records
+        that each index which held it has writes to publish. A corpus document's id is ignored:
+        only a corpus sync removes those."""
         ...
 
     async def storage_path_in_use(self, storage_path: str) -> bool:
         """Whether any document still names this file."""
         ...
 
-    async def protected_collections(self) -> frozenset[str]:
-        """Collections whose documents only an admin may delete."""
+    async def is_corpus_document(self, doc_id: str) -> bool:
+        """Whether a corpus sync stored it, rather than an upload."""
         ...
-
-    async def protect_collection(self, collection_id: str) -> None: ...
 
     async def count_chunks(self) -> int: ...
 
@@ -140,10 +203,23 @@ class ChunkStore(Protocol):
 
     async def count_document_chunks(self, doc_id: str) -> int: ...
 
-    async def generation(self) -> int:
-        """Changes when the index's chunks do, so a BM25 index built from them knows it is old."""
+    async def publication(self) -> Publication:
+        """The last publication: what a saved BM25 index must match to be loaded."""
         ...
 
-    async def bump_generation(self) -> int:
-        """Called once an ingest job has stored all its documents."""
+    async def publish(self) -> int | None:
+        """Move the generation, so that BM25 finds what was written to the index since the last
+        publication, whichever process wrote it. Returns the new generation, or None if there
+        was nothing to publish."""
+        ...
+
+    async def publish_all(self) -> dict[str, int]:
+        """As `publish`, for every index with writes to publish, not only this one. The new
+        generation of each, by index name."""
+        ...
+
+    async def vacuum(self) -> None:
+        """Clear out the chunks removed and replaced since the last time, in every index. Until
+        then a dense search with no filters may meet them in place of others and return too few.
+        Other reads and writes go on meanwhile."""
         ...

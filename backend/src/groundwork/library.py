@@ -5,10 +5,11 @@
   reveals nothing.
 - Editing and deleting are for the document's owner, or an admin. Groups can be set only to the
   editor's own (or to the owner alone, when none are given).
-- Collections marked protected (the demo corpora) need an admin to delete from.
+- Corpus documents change only through their manifests (a corpus sync), so nobody edits or
+  deletes them here, admins included: the next sync would undo it.
 
-A change moves the index's generation, so every API worker rebuilds BM25 and stops returning the
-old document or its old groups. A delete also cancels the document's unfinished ingestion and
+A change is published, so every API worker rebuilds BM25 and stops returning the old document or
+its old groups. A delete also cancels the document's unfinished ingestion and
 removes the stored file once no document names it.
 """
 
@@ -34,8 +35,13 @@ class DocumentNotFoundError(LookupError):
     """No such document, or one this user may not see or change."""
 
 
-class ProtectedCollectionError(PermissionError):
-    """Only an admin may delete from this collection."""
+class CorpusDocumentError(PermissionError):
+    """Corpus documents change only through their manifests."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__(
+            f"{title} is a corpus document: it changes only through the corpora, not here."
+        )
 
 
 @dataclass(frozen=True)
@@ -118,15 +124,16 @@ class LibraryService:
 
     async def detail(self, user: User, doc_id: str) -> DocumentDetail:
         document, chunks = await self._visible(user, doc_id)
-        protected = await self._store.protected_collections()
-        may_change = self._may_change(user, document)
+        may_change = self._may_change(user, document) and not (
+            await self._store.is_corpus_document(doc_id)
+        )
         return DocumentDetail(
             document=document,
             chunks=chunks,
             indexes=await self._store.document_indexes(doc_id),
             jobs=await self._jobs.list(doc_id=doc_id, limit=20),
             can_edit=may_change,
-            can_delete=may_change and (user.is_admin or document.collection_id not in protected),
+            can_delete=may_change,
         )
 
     async def file(self, user: User, doc_id: str) -> tuple[Path, Document]:
@@ -142,21 +149,23 @@ class LibraryService:
         return path, document
 
     async def update(self, user: User, doc_id: str, changes: DocumentChanges) -> Document:
-        """Raises ForbiddenGroupsError for a group the editor is not in, and
-        DuplicateDocumentError when the new groups would make it a copy of another document."""
+        """Raises ForbiddenGroupsError for a group the editor is not in, CorpusDocumentError for a
+        corpus document, and DuplicateDocumentError when the new groups would make it a copy of
+        another document."""
         document, _ = await self._visible(user, doc_id)
         if not self._may_change(user, document):
             raise DocumentNotFoundError(doc_id)
+        if await self._store.is_corpus_document(doc_id):
+            raise CorpusDocumentError(document.title)
         if changes.access_groups is not None:
             changes = replace(changes, access_groups=upload_groups(user, changes.access_groups))
         updated = await self._store.update_document(doc_id, changes)
-        await self._store.bump_generation()
+        await self._store.publish_all()
         return updated
 
     async def delete(self, user: User, doc_ids: Sequence[str]) -> tuple[list[str], list[str]]:
-        """Delete what the user may; returns (deleted, not found). Raises
-        ProtectedCollectionError before deleting anything if one is in a protected collection."""
-        protected = await self._store.protected_collections()
+        """Delete what the user may; returns (deleted, not found). Raises CorpusDocumentError
+        before deleting anything if one is a corpus document."""
         targets: list[Document] = []
         missing: list[str] = []
         for doc_id in dict.fromkeys(doc_ids):
@@ -167,10 +176,8 @@ class LibraryService:
                 continue
             if not self._may_change(user, document):
                 missing.append(doc_id)
-            elif document.collection_id in protected and not user.is_admin:
-                raise ProtectedCollectionError(
-                    f"Only an admin can delete from the {document.collection_id} collection."
-                )
+            elif await self._store.is_corpus_document(doc_id):
+                raise CorpusDocumentError(document.title)
             else:
                 targets.append(document)
         for document in targets:
@@ -178,7 +185,7 @@ class LibraryService:
             await self._store.delete_document(document.doc_id)
             await self._remove_file(document)
         if targets:
-            await self._store.bump_generation()
+            await self._store.publish_all()
         return [document.doc_id for document in targets], missing
 
     async def _cancel_ingestion(self, document: Document) -> None:

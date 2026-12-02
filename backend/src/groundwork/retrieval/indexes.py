@@ -58,6 +58,29 @@ class IndexInfo:
         return self.spec.dimension
 
 
+@dataclass(frozen=True)
+class Publication:
+    """The state of an index's chunks that BM25 is built from. The generation alone does not name
+    it: a recreated database, or one restored from a backup, counts through the same numbers. Two
+    with one generation and token are equal."""
+
+    generation: int
+    token: str
+    # The index holds writes that are not in this publication.
+    written_since: bool = field(compare=False)
+
+    @property
+    def folder_name(self) -> str:
+        """Of the BM25 index saved for it."""
+        return f"{self.generation}-{self.token}"
+
+    @staticmethod
+    def generation_in(folder_name: str) -> int | None:
+        """The generation a saved BM25 index is of, or None if the folder is not one."""
+        generation = folder_name.partition("-")[0]
+        return int(generation) if generation.isdigit() else None
+
+
 def model_slug(model: str) -> str:
     """BAAI/bge-small-en-v1.5 -> bge-small"""
     name = model.rsplit("/", 1)[-1].lower()
@@ -76,8 +99,12 @@ def window_spec(chunk_tokens: int, chunk_overlap: int, model: str, dimension: in
     )
 
 
+# The names of the partial HNSW indexes start with this, and no other index's does.
+HNSW_INDEX_PREFIX = "chunks_hnsw_"
+
+
 def hnsw_index_name(index_id: int) -> str:
-    return f"chunks_hnsw_{index_id}"
+    return f"{HNSW_INDEX_PREFIX}{index_id}"
 
 
 def _int(value: int) -> int:
@@ -203,28 +230,44 @@ async def active_index(pool: Pool) -> IndexInfo | None:
     return _from_row(row) if row else None
 
 
-async def generation(pool: Pool, index_id: int) -> int:
+async def publication(pool: Pool, index_id: int) -> Publication:
+    """The index's last publication."""
     async with pool.connection() as connection:
         cursor = await connection.execute(
-            "SELECT generation FROM indexes WHERE id = %s", (index_id,)
-        )
-        row = await cursor.fetchone()
-    if row is None:
-        raise LookupError(f"No index {index_id}")
-    return int(row[0])
-
-
-async def bump_generation(pool: Pool, index_id: int) -> int:
-    """Called once when an ingest job finishes, so each API worker rebuilds BM25 once."""
-    async with pool.connection() as connection:
-        cursor = await connection.execute(
-            "UPDATE indexes SET generation = generation + 1 WHERE id = %s RETURNING generation",
+            "SELECT generation, generation_token, unpublished FROM indexes WHERE id = %s",
             (index_id,),
         )
         row = await cursor.fetchone()
     if row is None:
         raise LookupError(f"No index {index_id}")
-    return int(row[0])
+    generation, token, unpublished = row
+    return Publication(generation, str(token), unpublished)
+
+
+async def mark_unpublished(connection: AsyncConnection[TupleRow], index_id: int) -> None:
+    """Record that this index has writes BM25 has not seen. Called in the transaction of any write
+    that changes the index's chunks, as its last step: it locks the index's row until the commit.
+
+    Unconditional on purpose, also when the index is marked already: skipping the update would
+    skip the lock, and a publish between it and the commit would clear the mark of a write it
+    could not see."""
+    await connection.execute("UPDATE indexes SET unpublished = true WHERE id = %s", (index_id,))
+
+
+async def publish(connection: AsyncConnection[TupleRow], index_id: int) -> int | None:
+    """Move the index's generation and give it a new token, so each API worker rebuilds BM25, and
+    clear its record of unpublished writes. The new generation, or None if there was nothing to
+    publish.
+
+    Takes a connection so that a write can be published in its own transaction."""
+    cursor = await connection.execute(
+        "UPDATE indexes SET generation = generation + 1, generation_token = gen_random_uuid(), "
+        "unpublished = false "
+        "WHERE id = %s AND unpublished RETURNING generation",
+        (index_id,),
+    )
+    row = await cursor.fetchone()
+    return int(row[0]) if row else None
 
 
 async def drop_index(pool: Pool, index_id: int) -> None:

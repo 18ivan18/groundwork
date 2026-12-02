@@ -2,9 +2,14 @@
 
 Run from backend/: uv run python eval/run_eval.py
 
-Needs Postgres (`docker compose up db`). For each chunk size the collections the questions are
-about are indexed into an index of their own, `eval-window-<size>-...`, which is kept: a later run
-only ingests the documents that changed, and the app's index is untouched.
+It first makes data/raw/ hold the locked corpora version, as scripts/ingest.py does. Needs Postgres
+(`docker compose up db`).
+
+Every run, the CI gate's included, chunks, embeds and indexes the corpora from scratch in the eval
+database: the app's database name with `_eval` added, on the same server. It is created and
+migrated if needed and emptied when a run starts, so only one run can use it at a time, and the
+app's database is untouched. The full run builds one index per chunk size, over the collections
+the questions are about. They stay until the next run, for scripts/explain_search.py --eval.
 
 A question counts as found when a passage from one of its `documents` (manifest keys) contains one
 of its `evidence` patterns. That is stricter than matching a section, which can span dozens of
@@ -18,8 +23,12 @@ and the cut to `top_k`.
 
 `--ci` is the regression gate: Success@6 of the full pipeline on the sec-10k and northwind
 collections at the configured chunk size, with exact vector search so the result does not depend
-on the HNSW graph. It fails when a collection falls more than 3 points below eval/baseline.json.
-`--ci --update-baseline` rewrites that file: a deliberate, reviewed commit.
+on the HNSW graph. It fails when a collection falls more than 3 points below eval/baseline.json,
+when a collection in the baseline has no results, or when the baseline was measured on another
+corpora version. `--ci --update-baseline` rewrites that file: a deliberate, reviewed commit.
+
+Every report and the baseline name the corpora version they were measured on. A run on local
+corpora (GROUNDWORK_CORPORA=local) says so instead, fails the gate and can't make a baseline.
 """
 
 import argparse
@@ -30,7 +39,7 @@ import statistics
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -39,21 +48,24 @@ from tsrank import ts_rank_search
 
 from groundwork.config import Settings
 from groundwork.container import build_embedder, build_reranker, make_retriever
-from groundwork.db.pool import Pool, open_pool
+from groundwork.db.databases import open_eval_database
+from groundwork.db.pool import Pool
 from groundwork.domain.models import Access, Document, ScoredPassage
 from groundwork.domain.users import User, access_for, load_users
+from groundwork.ingestion.corpora_bundle import LOCAL_CORPORA_ENV, corpora_version, ensure_corpora
 from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
 from groundwork.ingestion.loaders import load_file
 from groundwork.ingestion.pipeline import ingest_file
 from groundwork.retrieval.embedder import Embedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchMode
-from groundwork.retrieval.indexes import drop_index, ensure_index, window_spec
+from groundwork.retrieval.indexes import ensure_index, window_spec
 from groundwork.retrieval.pgvector_store import PgVectorStore
 from groundwork.retrieval.reranker import Reranker
 from groundwork.retrieval.sparse import FixedSparse, build_sparse
 
 EVAL_DIR = Path(__file__).parent
 BASELINE = EVAL_DIR / "baseline.json"
+UPDATE_BASELINE = "`uv run python eval/run_eval.py --ci --update-baseline`"
 CI_COLLECTIONS = ("sec-10k", "northwind")
 # Success@6 may fall this far below the baseline, in points, before CI fails.
 CI_TOLERANCE = 0.03
@@ -283,15 +295,11 @@ async def eval_store(
     chunk_tokens: int,
     *,
     exact: bool = False,
-    prefix: str = "eval",
 ) -> PgVectorStore:
-    """The eval index for this chunk size, holding exactly `entries`. Documents already in it
-    are skipped; an index holding others (a file changed since) is rebuilt. The CI gate indexes
-    fewer collections, so it uses its own `prefix` rather than rebuilding the full eval's index."""
+    """A new index over `entries` for this chunk size, in the emptied eval database."""
     spec = window_spec(
         chunk_tokens, settings.chunk_overlap, settings.embedding_model, embedder.dimension
     )
-    spec = replace(spec, name=f"{prefix}-{spec.name}")
     store = PgVectorStore(pool, await ensure_index(pool, spec), exact=exact)
     for entry in entries:
         await ingest_file(
@@ -301,12 +309,6 @@ async def eval_store(
             store,
             chunk_tokens=chunk_tokens,
             chunk_overlap=settings.chunk_overlap,
-        )
-    if await store.count_documents() > len(entries):
-        print(f"{spec.name} holds documents no longer in the corpus: rebuilding it.")
-        await drop_index(pool, store.index.id)
-        return await eval_store(
-            pool, settings, entries, embedder, chunk_tokens, exact=exact, prefix=prefix
         )
     return store
 
@@ -425,17 +427,58 @@ def gate_table(answerable: list[float], off_topic: list[float], in_domain: list[
     return "\n".join(lines)
 
 
+class Baseline(BaseModel):
+    """What the CI gate compares with: Success@6 per collection on one corpora version."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    corpora_version: str
+    success: dict[str, float]
+
+
+def corpora_label(version: str | None) -> str:
+    """The sentence that names a report's corpora version. None means the corpora were local."""
+    if version is None:
+        return (
+            f"Corpora: **local and unchecked** (`{LOCAL_CORPORA_ENV}=local`). "
+            "These results belong to no corpora version."
+        )
+    return f"Corpora version: `{version}`."
+
+
 def baseline_check(
-    found: dict[str, float], baseline: dict[str, float], tolerance: float = CI_TOLERANCE
+    found: dict[str, float],
+    baseline: Baseline,
+    version: str | None,
+    tolerance: float = CI_TOLERANCE,
 ) -> list[str]:
-    """One line per collection that fell more than `tolerance` below its baseline, or has none."""
+    """Why the gate fails, one line each: the baseline is of another corpora version than the one
+    measured (None: local corpora), or, for a collection, its Success@6 fell more than `tolerance`
+    below its baseline, or it has no baseline or no results."""
+    if version is None:
+        return [
+            f"The corpora are local and unchecked, so they can't be compared with the baseline of "
+            f"{baseline.corpora_version}. Unset {LOCAL_CORPORA_ENV} to gate the locked corpora."
+        ]
+    if version != baseline.corpora_version:
+        return [
+            f"The baseline was measured on {baseline.corpora_version}, but the locked corpora are "
+            f"{version}. If the new version is deliberate, run {UPDATE_BASELINE} and commit "
+            f"eval/{BASELINE.name} to be reviewed with the lock."
+        ]
     failures = []
-    for collection, value in sorted(found.items()):
-        if collection not in baseline:
+    for collection in sorted(found.keys() | baseline.success.keys()):
+        if collection not in baseline.success:
             failures.append(f"{collection}: no baseline. Run --ci --update-baseline.")
-        elif value < baseline[collection] - tolerance - 1e-9:
+        elif collection not in found:
             failures.append(
-                f"{collection}: Success@6 {value:.3f}, baseline {baseline[collection]:.3f}"
+                f"{collection}: no results, baseline {baseline.success[collection]:.3f}. "
+                f"If it was dropped deliberately, run {UPDATE_BASELINE}."
+            )
+        elif found[collection] < baseline.success[collection] - tolerance - 1e-9:
+            failures.append(
+                f"{collection}: Success@6 {found[collection]:.3f}, "
+                f"baseline {baseline.success[collection]:.3f}"
             )
     return failures
 
@@ -500,7 +543,13 @@ async def ci(update_baseline: bool) -> int:
     questions = [
         q for q in load_questions(EVAL_DIR / "questions.jsonl") if q.collection in CI_COLLECTIONS
     ]
-    entries = corpus_entries(settings.data_dir / "raw", frozenset(CI_COLLECTIONS))
+    raw_dir = ensure_corpora(settings)
+    version = corpora_version(raw_dir)
+    print(corpora_label(version))
+    if update_baseline and version is None:
+        print("FAIL The baseline must name a corpora version, so local corpora can't make one.")
+        return 1
+    entries = corpus_entries(raw_dir, frozenset(CI_COLLECTIONS))
     keys = DocumentKeys(entries)
     validate(
         questions,
@@ -510,10 +559,10 @@ async def ci(update_baseline: bool) -> int:
     # makes them misses, which would read as a regression here.
     answerable = [q for q in questions if q.answerable and q.type != "restricted"]
     embedder = build_embedder(settings)
-    pool = await open_pool(settings.database_url)
+    pool = await open_eval_database(settings.database_url)
     try:
         store = await eval_store(
-            pool, settings, entries, embedder, settings.chunk_tokens, exact=True, prefix="ci"
+            pool, settings, entries, embedder, settings.chunk_tokens, exact=True
         )
         retriever = await build_retriever(settings, store, embedder, build_reranker(settings))
         access = question_access(settings, answerable)
@@ -530,11 +579,15 @@ async def ci(update_baseline: bool) -> int:
     for collection, value in sorted(success.items()):
         count = len(found[collection])
         print(f"{collection}: Success@{settings.top_k} {value:.3f} ({count} questions)")
-    if update_baseline:
-        BASELINE.write_text(json.dumps(success, indent=2, sort_keys=True) + "\n")
+    if update_baseline and version is not None:
+        updated = Baseline(corpora_version=version, success=dict(sorted(success.items())))
+        BASELINE.write_text(updated.model_dump_json(indent=2) + "\n")
         print(f"Wrote {BASELINE.name}")
         return 0
-    failures = baseline_check(success, json.loads(BASELINE.read_text())) + acl_failures
+    failures = (
+        baseline_check(success, Baseline.model_validate_json(BASELINE.read_text()), version)
+        + acl_failures
+    )
     for failure in failures:
         print(f"FAIL {failure}")
     return 1 if failures else 0
@@ -543,7 +596,9 @@ async def ci(update_baseline: bool) -> int:
 async def main() -> None:
     settings = Settings()
     questions = load_questions(EVAL_DIR / "questions.jsonl")
-    entries = corpus_entries(settings.data_dir / "raw", eval_collections(questions))
+    raw_dir = ensure_corpora(settings)
+    version = corpora_version(raw_dir)
+    entries = corpus_entries(raw_dir, eval_collections(questions))
     keys = DocumentKeys(entries)
     by_key = {(e.meta.collection_id, e.key): e for e in entries}
     validate(questions, {key: normalize(load_file(e.path).text) for key, e in by_key.items()})
@@ -559,7 +614,7 @@ async def main() -> None:
     latencies: list[str] = []
     ts_rows: list[Row] = []
     access = question_access(settings, questions)
-    pool = await open_pool(settings.database_url)
+    pool = await open_eval_database(settings.database_url)
     for chunk_tokens in CHUNK_SIZES:
         dense = await eval_store(pool, settings, entries, embedder, chunk_tokens)
         retriever = await build_retriever(settings, dense, embedder, reranker)
@@ -625,6 +680,7 @@ async def main() -> None:
     report = "\n\n".join(
         [
             "# Retrieval evaluation",
+            corpora_label(version),
             f"Embedder: `{settings.embedding_model}`. Overlap: {settings.chunk_overlap} tokens. "
             f"Candidates per retriever: {settings.retrieval_candidates}. RRF k: {settings.rrf_k}. "
             f"Re-ranker: `{settings.reranker_model or 'off'}` on the top "

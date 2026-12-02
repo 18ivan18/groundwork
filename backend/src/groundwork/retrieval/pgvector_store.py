@@ -5,7 +5,8 @@ statement after five runs, and a generic plan for `index_id = $1` cannot use the
 index, so a parameter there would quietly turn the vector search into a sequential scan.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import numpy as np
@@ -28,8 +29,21 @@ from groundwork.domain.models import (
     parse_chunk_id,
 )
 from groundwork.retrieval import indexes
-from groundwork.retrieval.indexes import IndexInfo, vector_cast
-from groundwork.retrieval.store import DenseHit, DuplicateDocumentError, normalized_groups
+from groundwork.retrieval.indexes import IndexInfo, Publication, vector_cast
+from groundwork.retrieval.store import (
+    CorpusDocument,
+    DenseHit,
+    DuplicateDocumentError,
+    normalized_groups,
+)
+
+# hnsw.ef_search, the most chunks one pass over the graph finds: what every search gets, and
+# pgvector's limit. At pgvector's default of 40 the graph misses documents (docs/RETRIEVAL.md).
+_EF_SEARCH = 400
+_MAX_EF_SEARCH = 1000
+
+# The advisory lock a corpus sync holds. Any number that nothing else in this database locks.
+_SYNC_LOCK = 139_000_001
 
 _DOCUMENT_COLUMNS = (
     "d.id, d.title, d.collection_id, d.doc_type, d.doc_date, d.filename, d.metadata, "
@@ -134,19 +148,37 @@ class PgVectorStore:
 
     async def find_document(self, content_hash: str, meta: DocumentMeta) -> str | None:
         async with self._pool.connection() as connection:
-            cursor = await connection.execute(
-                f"SELECT d.id FROM documents d WHERE d.content_hash = %s AND d.collection_id = %s "
-                f"AND d.access_groups = %s AND d.owner_id IS NOT DISTINCT FROM %s "
-                f"AND EXISTS (SELECT 1 FROM chunks c WHERE c.index_id = {self._id} "
-                f"AND c.document_id = d.id)",
-                (
-                    content_hash,
-                    meta.collection_id,
-                    list(normalized_groups(meta.access_groups)),
-                    meta.owner_id,
-                ),
-            )
-            row = await cursor.fetchone()
+            return await self._find(connection, content_hash, meta)
+
+    async def find_upload(self, content_hash: str, meta: DocumentMeta) -> str | None:
+        async with self._pool.connection() as connection:
+            return await self._find_upload(connection, content_hash, meta)
+
+    async def _find_upload(
+        self, connection: AsyncConnection[TupleRow], content_hash: str, meta: DocumentMeta
+    ) -> str | None:
+        return await self._find(connection, content_hash, meta, "AND d.manifest_key IS NULL ")
+
+    async def _find(
+        self,
+        connection: AsyncConnection[TupleRow],
+        content_hash: str,
+        meta: DocumentMeta,
+        only: str = "",
+    ) -> str | None:
+        cursor = await connection.execute(
+            f"SELECT d.id FROM documents d WHERE d.content_hash = %s AND d.collection_id = %s "
+            f"AND d.access_groups = %s AND d.owner_id IS NOT DISTINCT FROM %s {only}"
+            f"AND EXISTS (SELECT 1 FROM chunks c WHERE c.index_id = {self._id} "
+            f"AND c.document_id = d.id) ORDER BY d.manifest_key IS NOT NULL, d.id LIMIT 1",
+            (
+                content_hash,
+                meta.collection_id,
+                list(normalized_groups(meta.access_groups)),
+                meta.owner_id,
+            ),
+        )
+        row = await cursor.fetchone()
         return str(row[0]) if row else None
 
     async def add(
@@ -155,68 +187,142 @@ class PgVectorStore:
         content_hash: str,
         chunks: Sequence[Chunk],
         embeddings: Sequence[Sequence[float]],
+        *,
+        publish: bool = False,
     ) -> Document:
-        if len(chunks) != len(embeddings):
-            raise ValueError("Every chunk needs one embedding")
         async with self._pool.connection() as connection, connection.transaction():
-            document = await self._upsert_document(connection, meta, content_hash)
-            rows = [
-                (
-                    self._id,
-                    int(document.doc_id),
-                    ordinal,
-                    chunk.text,
-                    chunk_header(chunk, document),
-                    list(chunk.section_path),
-                    chunk.page,
-                    chunk.char_start,
-                    chunk.char_end,
-                    list(document.access_groups),
-                    document.collection_id,
-                    document.doc_date,
-                    np.asarray(embedding, dtype=np.float32),
-                )
-                for ordinal, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
-            ]
-            async with connection.cursor() as cursor:
-                await cursor.executemany(
-                    "INSERT INTO chunks (index_id, document_id, ordinal, text, context, "
-                    "section_path, page, char_start, char_end, access_groups, collection_id, "
-                    "doc_date, embedding) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (index_id, document_id, ordinal) DO UPDATE SET "
-                    "text = EXCLUDED.text, context = EXCLUDED.context, "
-                    "section_path = EXCLUDED.section_path, page = EXCLUDED.page, "
-                    "char_start = EXCLUDED.char_start, char_end = EXCLUDED.char_end, "
-                    "access_groups = EXCLUDED.access_groups, "
-                    "collection_id = EXCLUDED.collection_id, doc_date = EXCLUDED.doc_date, "
-                    "embedding = EXCLUDED.embedding",
-                    rows,
-                )
-            # A document chunked again into fewer chunks leaves none of the old ones behind.
-            await connection.execute(
-                f"DELETE FROM chunks WHERE index_id = {self._id} AND document_id = %s "
-                f"AND ordinal >= %s",
-                (int(document.doc_id), len(chunks)),
-            )
+            # Every writer locks in the same order, so two can't deadlock: the collection, the
+            # document, its chunks, and last the rows of the indexes, by id.
+            await self._ensure_collection(connection, meta)
+            document = await self._upsert_upload(connection, meta, content_hash)
+            await self._store_chunks(connection, document, chunks, embeddings)
+            await self._mark_unpublished(connection, {self._id})
+            if publish:
+                await indexes.publish(connection, self._id)
         return document
 
-    async def _upsert_document(
-        self, connection: AsyncConnection[TupleRow], meta: DocumentMeta, content_hash: str
-    ) -> Document:
+    async def add_corpus_document(
+        self,
+        meta: DocumentMeta,
+        content_hash: str,
+        chunks: Sequence[Chunk],
+        embeddings: Sequence[Sequence[float]],
+        *,
+        manifest_key: str,
+    ) -> Document | None:
+        # Locks in the same order as `add`.
+        async with self._pool.connection() as connection, connection.transaction():
+            await self._ensure_collection(connection, meta)
+            stored = await self._corpus_documents(
+                connection,
+                "WHERE d.collection_id = %s AND d.manifest_key = %s FOR UPDATE OF d",
+                (meta.collection_id, manifest_key),
+            )
+            uploaded = await self._find_upload(connection, content_hash, meta) is not None
+            outdated = [
+                item
+                for item in stored
+                if not item.is_current(content_hash, meta) or (uploaded and item.in_index)
+            ]
+            changed = await self._remove(connection, [item.document.doc_id for item in outdated])
+            document = None
+            if not uploaded:
+                if stored and not outdated:
+                    document = stored[0].document
+                else:
+                    document = await self._insert_document(
+                        connection, meta, content_hash, manifest_key
+                    )
+                await self._store_chunks(connection, document, chunks, embeddings)
+                changed.add(self._id)
+            await self._mark_unpublished(connection, changed)
+        return document
+
+    @staticmethod
+    async def _ensure_collection(connection: AsyncConnection[TupleRow], meta: DocumentMeta) -> None:
         await connection.execute(
             "INSERT INTO collections (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             (meta.collection_id, meta.collection_id),
         )
+
+    async def _store_chunks(
+        self,
+        connection: AsyncConnection[TupleRow],
+        document: Document,
+        chunks: Sequence[Chunk],
+        embeddings: Sequence[Sequence[float]],
+    ) -> None:
+        """Make this index hold exactly these chunks of the document."""
+        if len(chunks) != len(embeddings):
+            raise ValueError("Every chunk needs one embedding")
+        rows = [
+            (
+                self._id,
+                int(document.doc_id),
+                ordinal,
+                chunk.text,
+                chunk_header(chunk, document),
+                list(chunk.section_path),
+                chunk.page,
+                chunk.char_start,
+                chunk.char_end,
+                list(document.access_groups),
+                document.collection_id,
+                document.doc_date,
+                np.asarray(embedding, dtype=np.float32),
+            )
+            for ordinal, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
+        ]
+        async with connection.cursor() as cursor:
+            await cursor.executemany(
+                "INSERT INTO chunks (index_id, document_id, ordinal, text, context, "
+                "section_path, page, char_start, char_end, access_groups, collection_id, "
+                "doc_date, embedding) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (index_id, document_id, ordinal) DO UPDATE SET "
+                "text = EXCLUDED.text, context = EXCLUDED.context, "
+                "section_path = EXCLUDED.section_path, page = EXCLUDED.page, "
+                "char_start = EXCLUDED.char_start, char_end = EXCLUDED.char_end, "
+                "access_groups = EXCLUDED.access_groups, "
+                "collection_id = EXCLUDED.collection_id, doc_date = EXCLUDED.doc_date, "
+                "embedding = EXCLUDED.embedding",
+                rows,
+            )
+        # A document chunked again into fewer chunks leaves none of the old ones behind.
+        await connection.execute(
+            f"DELETE FROM chunks WHERE index_id = {self._id} AND document_id = %s "
+            f"AND ordinal >= %s",
+            (int(document.doc_id), len(chunks)),
+        )
+
+    async def _upsert_upload(
+        self, connection: AsyncConnection[TupleRow], meta: DocumentMeta, content_hash: str
+    ) -> Document:
         # The no-op update makes RETURNING give the existing row, whose tags are kept.
-        cursor = await connection.execute(
-            "INSERT INTO documents AS d (content_hash, collection_id, title, filename, doc_type, "
-            "doc_date, metadata, access_groups, owner_id, storage_path) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        return await self._insert_document(
+            connection,
+            meta,
+            content_hash,
+            None,
             "ON CONFLICT (content_hash, collection_id, access_groups, owner_id) "
-            "DO UPDATE SET content_hash = EXCLUDED.content_hash "
+            "WHERE manifest_key IS NULL DO UPDATE SET content_hash = EXCLUDED.content_hash ",
+        )
+
+    async def _insert_document(
+        self,
+        connection: AsyncConnection[TupleRow],
+        meta: DocumentMeta,
+        content_hash: str,
+        manifest_key: str | None,
+        on_conflict: str = "",
+    ) -> Document:
+        cursor = await connection.execute(
+            "INSERT INTO documents AS d (manifest_key, content_hash, collection_id, title, "
+            "filename, doc_type, doc_date, metadata, access_groups, owner_id, storage_path) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) {on_conflict}"
             f"RETURNING {_DOCUMENT_COLUMNS}",
             (
+                manifest_key,
                 content_hash,
                 meta.collection_id,
                 meta.title,
@@ -232,6 +338,64 @@ class PgVectorStore:
         row = await cursor.fetchone()
         assert row is not None
         return _document(row)
+
+    async def corpus_documents(self) -> list[CorpusDocument]:
+        async with self._pool.connection() as connection:
+            return await self._corpus_documents(
+                connection, "WHERE d.manifest_key IS NOT NULL ORDER BY d.id"
+            )
+
+    async def _corpus_documents(
+        self, connection: AsyncConnection[TupleRow], where: str, params: Sequence[Any] = ()
+    ) -> list[CorpusDocument]:
+        cursor = await connection.execute(
+            f"SELECT {_DOCUMENT_COLUMNS}, d.manifest_key, d.content_hash, "
+            f"EXISTS (SELECT 1 FROM chunks c WHERE c.index_id = {self._id} "
+            f"AND c.document_id = d.id) FROM documents d {where}",
+            params,
+        )
+        return [
+            CorpusDocument(_document(document), key, content_hash, in_index)
+            for *document, key, content_hash, in_index in await cursor.fetchall()
+        ]
+
+    async def remove_corpus_documents(self, doc_ids: Sequence[str]) -> None:
+        async with self._pool.connection() as connection, connection.transaction():
+            await self._mark_unpublished(connection, await self._remove(connection, doc_ids))
+
+    @staticmethod
+    async def _remove(connection: AsyncConnection[TupleRow], doc_ids: Sequence[str]) -> set[int]:
+        """Delete corpus documents and their chunks. The ids of the indexes that held any."""
+        # Locked first: nothing can add chunks of these documents between here and the commit.
+        cursor = await connection.execute(
+            "SELECT id FROM documents WHERE id = ANY(%s) AND manifest_key IS NOT NULL "
+            "ORDER BY id FOR UPDATE",
+            ([int(doc_id) for doc_id in doc_ids],),
+        )
+        ids = [doc_id for (doc_id,) in await cursor.fetchall()]
+        cursor = await connection.execute(
+            "WITH gone AS (DELETE FROM chunks WHERE document_id = ANY(%s) RETURNING index_id) "
+            "SELECT DISTINCT index_id FROM gone",
+            (ids,),
+        )
+        held = {int(index_id) for (index_id,) in await cursor.fetchall()}
+        await connection.execute("DELETE FROM documents WHERE id = ANY(%s)", (ids,))
+        return held
+
+    @staticmethod
+    async def _mark_unpublished(
+        connection: AsyncConnection[TupleRow], index_ids: Iterable[int]
+    ) -> None:
+        for index_id in sorted(index_ids):
+            await indexes.mark_unpublished(connection, index_id)
+
+    @asynccontextmanager
+    async def syncing(self) -> AsyncIterator[None]:
+        # Keeps one connection for the whole sync. The lock goes with its transaction, so also
+        # when the process dies.
+        async with self._pool.connection() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(%s)", (_SYNC_LOCK,))
+            yield
 
     def search_sql(
         self,
@@ -261,6 +425,23 @@ class PgVectorStore:
         )
         return sql, [query, *params]
 
+    def search_settings(
+        self, n: int, filters: SearchFilters | None = None, access: Access = UNRESTRICTED
+    ) -> list[str]:
+        """The SET LOCAL statements a search for n runs first, in its own transaction."""
+        if self._exact:
+            return ["SET LOCAL enable_indexscan = off"]
+        # With this many candidates the planner may judge the graph dearer than reading every
+        # chunk of a small index, and search exactly (docs/RETRIEVAL.md).
+        ef_search = min(max(int(n), _EF_SEARCH), _MAX_EF_SEARCH)
+        settings = [f"SET LOCAL hnsw.ef_search = {ef_search}"]
+        if filters is not None or access.groups is not None:
+            # pgvector 0.8: keep scanning the graph until n rows pass the filter, rather than
+            # filtering the first ef_search rows and returning fewer than n
+            # (test_a_restrictive_filter_still_returns_n_rows).
+            settings.append("SET LOCAL hnsw.iterative_scan = strict_order")
+        return settings
+
     async def search(
         self,
         query_embedding: Sequence[float],
@@ -271,13 +452,8 @@ class PgVectorStore:
     ) -> list[DenseHit]:
         sql, params = self.search_sql(query_embedding, n, filters, access)
         async with self._pool.connection() as connection, connection.transaction():
-            if self._exact:
-                await connection.execute("SET LOCAL enable_indexscan = off")
-            elif filters is not None or access.groups is not None:
-                # pgvector 0.8: keep scanning the graph until n rows pass the filter, rather than
-                # filtering the first ef_search rows and returning fewer than n
-                # (test_a_restrictive_filter_still_returns_n_rows).
-                await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            for setting in self.search_settings(n, filters, access):
+                await connection.execute(setting)
             cursor = await connection.execute(sql, params)
             rows = await cursor.fetchall()
         hits = []
@@ -374,17 +550,22 @@ class PgVectorStore:
                     "UPDATE documents d SET title = coalesce(%s, title), "
                     "doc_type = coalesce(%s, doc_type), doc_date = coalesce(%s, doc_date), "
                     "access_groups = coalesce(%s, access_groups) "
-                    f"WHERE d.id = %s RETURNING {_DOCUMENT_COLUMNS}",
+                    f"WHERE d.id = %s AND d.manifest_key IS NULL RETURNING {_DOCUMENT_COLUMNS}",
                     (changes.title, changes.doc_type, changes.doc_date, groups, int(doc_id)),
                 )
                 row = await cursor.fetchone()
-                assert row is not None, doc_id
+                if row is None:
+                    raise LookupError(f"No upload {doc_id}")
                 document = _document(row)
                 # Chunks carry copies of the fields searches filter on, in every index.
-                await connection.execute(
-                    "UPDATE chunks SET access_groups = %s, doc_date = %s WHERE document_id = %s",
+                cursor = await connection.execute(
+                    "WITH changed AS (UPDATE chunks SET access_groups = %s, doc_date = %s "
+                    "WHERE document_id = %s RETURNING index_id) "
+                    "SELECT DISTINCT index_id FROM changed",
                     (list(document.access_groups), document.doc_date, int(doc_id)),
                 )
+                held = {int(index_id) for (index_id,) in await cursor.fetchall()}
+                await self._mark_unpublished(connection, held)
         except UniqueViolation as error:
             raise DuplicateDocumentError(
                 "The same file is already stored for these groups."
@@ -392,9 +573,23 @@ class PgVectorStore:
         return document
 
     async def delete_document(self, doc_id: str) -> None:
-        async with self._pool.connection() as connection:
-            # Chunks go with it (ON DELETE CASCADE); its jobs keep their history.
+        async with self._pool.connection() as connection, connection.transaction():
+            # Locked first: nothing can add chunks of it between here and the commit.
+            cursor = await connection.execute(
+                "SELECT id FROM documents WHERE id = %s AND manifest_key IS NULL FOR UPDATE",
+                (int(doc_id),),
+            )
+            if await cursor.fetchone() is None:
+                return
+            cursor = await connection.execute(
+                "WITH gone AS (DELETE FROM chunks WHERE document_id = %s RETURNING index_id) "
+                "SELECT DISTINCT index_id FROM gone",
+                (int(doc_id),),
+            )
+            held = {int(index_id) for (index_id,) in await cursor.fetchall()}
+            # Its jobs keep their history (ON DELETE SET NULL).
             await connection.execute("DELETE FROM documents WHERE id = %s", (int(doc_id),))
+            await self._mark_unpublished(connection, held)
 
     async def storage_path_in_use(self, storage_path: str) -> bool:
         return bool(
@@ -403,18 +598,13 @@ class PgVectorStore:
             )
         )
 
-    async def protected_collections(self) -> frozenset[str]:
-        async with self._pool.connection() as connection:
-            cursor = await connection.execute("SELECT id FROM collections WHERE protected")
-            return frozenset(collection for (collection,) in await cursor.fetchall())
-
-    async def protect_collection(self, collection_id: str) -> None:
-        async with self._pool.connection() as connection:
-            await connection.execute(
-                "INSERT INTO collections (id, name, protected) VALUES (%s, %s, true) "
-                "ON CONFLICT (id) DO UPDATE SET protected = true",
-                (collection_id, collection_id),
+    async def is_corpus_document(self, doc_id: str) -> bool:
+        return bool(
+            await self._count(
+                "SELECT count(*) FROM documents WHERE id = %s AND manifest_key IS NOT NULL",
+                (int(doc_id),),
             )
+        )
 
     async def count_chunks(self) -> int:
         return await self._count(f"SELECT count(*) FROM chunks WHERE index_id = {self._id}")
@@ -430,11 +620,38 @@ class PgVectorStore:
             (int(doc_id),),
         )
 
-    async def generation(self) -> int:
-        return await indexes.generation(self._pool, self._id)
+    async def publication(self) -> Publication:
+        return await indexes.publication(self._pool, self._id)
 
-    async def bump_generation(self) -> int:
-        return await indexes.bump_generation(self._pool, self._id)
+    async def publish(self) -> int | None:
+        async with self._pool.connection() as connection:
+            return await indexes.publish(connection, self._id)
+
+    async def publish_all(self) -> dict[str, int]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                "SELECT id, name FROM indexes WHERE unpublished ORDER BY id"
+            )
+            rows = await cursor.fetchall()
+        published = {}
+        for index_id, name in rows:
+            # One transaction each: holding several rows could deadlock with another writer.
+            async with self._pool.connection() as connection:
+                generation = await indexes.publish(connection, index_id)
+            if generation is not None:
+                published[name] = generation
+        return published
+
+    async def vacuum(self) -> None:
+        async with self._pool.connection() as connection:
+            # VACUUM can't run in a transaction.
+            await connection.set_autocommit(True)
+            try:
+                # Left to itself, VACUUM skips the indexes when few of the table's pages hold
+                # removed chunks, and the HNSW graphs would go on leading to them.
+                await connection.execute("VACUUM (INDEX_CLEANUP ON) chunks")
+            finally:
+                await connection.set_autocommit(False)
 
     async def _count(self, sql: str, params: tuple[Any, ...] = ()) -> int:
         async with self._pool.connection() as connection:

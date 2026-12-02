@@ -25,9 +25,9 @@ from groundwork.domain.models import Document, DocumentChanges
 from groundwork.ingestion.loaders import NoTextError, UnsupportedFormatError
 from groundwork.ingestion.uploads import FileTooLargeError, ForbiddenGroupsError
 from groundwork.library import (
+    CorpusDocumentError,
     DocumentNotFoundError,
     LibraryQuery,
-    ProtectedCollectionError,
     Sort,
 )
 from groundwork.retrieval.store import DuplicateDocumentError
@@ -124,12 +124,16 @@ async def download_document(doc_id: DocId, library: LibraryDep, user: CurrentUse
     "/documents/{doc_id}",
     summary="Edit a document's tags and groups",
     description=(
-        "For its owner or an admin. Groups are limited to the editor's own. The change applies "
-        "to every search from the next one on, in every API worker."
+        "For its owner or an admin; corpus documents change only through the corpora. Groups "
+        "are limited to the editor's own. The change applies to every search from the next one "
+        "on, in every API worker."
     ),
     responses={
         **NOT_FOUND,
-        403: {"model": ErrorResponse, "description": "A group the editor is not in."},
+        403: {
+            "model": ErrorResponse,
+            "description": "A group the editor is not in, or a corpus document.",
+        },
         409: {"model": ErrorResponse, "description": "The same file is stored for those groups."},
     },
 )
@@ -146,7 +150,7 @@ async def update_document(
         document = await library.update(user, doc_id, changes)
     except DocumentNotFoundError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such document.") from error
-    except ForbiddenGroupsError as error:
+    except (ForbiddenGroupsError, CorpusDocumentError) as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
     except DuplicateDocumentError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
@@ -154,7 +158,7 @@ async def update_document(
 
 
 DELETE_ERRORS: dict[int | str, dict[str, Any]] = {
-    403: {"model": ErrorResponse, "description": "A protected collection, and not an admin."}
+    403: {"model": ErrorResponse, "description": "A corpus document."}
 }
 
 
@@ -163,15 +167,16 @@ DELETE_ERRORS: dict[int | str, dict[str, Any]] = {
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a document",
     description=(
-        "For its owner or an admin; anyone else gets 404. Removes it from every index, cancels "
-        "its unfinished ingestion and deletes the stored file."
+        "For its owner or an admin; anyone else gets 404. Corpus documents change only through "
+        "the corpora. Removes it from every index, cancels its unfinished ingestion and deletes "
+        "the stored file."
     ),
     responses={**NOT_FOUND, **DELETE_ERRORS},
 )
 async def delete_document(doc_id: DocId, library: LibraryDep, user: CurrentUser) -> None:
     try:
         deleted, _ = await library.delete(user, [doc_id])
-    except ProtectedCollectionError as error:
+    except CorpusDocumentError as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such document.")
@@ -181,8 +186,8 @@ async def delete_document(doc_id: DocId, library: LibraryDep, user: CurrentUser)
     "/documents/delete",
     summary="Delete several documents",
     description=(
-        "Deletes those the user may and lists the rest as not found. If any is in a protected "
-        "collection and the user is not an admin, nothing is deleted."
+        "Deletes those the user may and lists the rest as not found. If any is a corpus "
+        "document, nothing is deleted."
     ),
     responses=DELETE_ERRORS,
 )
@@ -191,7 +196,7 @@ async def delete_documents(
 ) -> BulkDeleteResponse:
     try:
         deleted, not_found = await library.delete(user, request.doc_ids)
-    except ProtectedCollectionError as error:
+    except CorpusDocumentError as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
     return BulkDeleteResponse(deleted=deleted, not_found=not_found)
 
@@ -245,7 +250,7 @@ async def upload_document(
             doc_date=doc_date,
             access_groups=access_groups or (),
         )
-    except ForbiddenGroupsError as error:
+    except (ForbiddenGroupsError, CorpusDocumentError) as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
     except FileTooLargeError as error:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(error)) from error
