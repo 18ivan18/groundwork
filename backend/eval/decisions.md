@@ -437,6 +437,15 @@ the M2 run above:
 - **Plans:** in the eval database the planner kept the graph at 400 and 120 of 126 top 20s equal
   exact search's. In the app's database alone, 4,800 chunks, it reads them all (docs/RETRIEVAL.md).
 
+### Access control (M3)
+
+The full eval after M3 is merged with M2 (`results.md`), against the run at `ef_search = 400` above.
+Every question is searched as the user it names. **Only the 3 restricted Northwind questions
+changed:** they are asked as alice, who may not read their documents, so every mode finds none of
+them (0.00, by design; the CI gate checks that each is found for a user who may read it). That alone
+makes Northwind S@6 0.88 (23 of 26) instead of 1.00 in every mode and chunk size. Every other row is
+unchanged, apart from hybrid Northwind multi-hop Recall@6 at 200 tokens (0.83 to 1.00).
+
 ### BM25 against Postgres full-text search
 
 D17 keeps bm25s and derives it from Postgres. `ts_rank` over the chunks' `tsv` column, the
