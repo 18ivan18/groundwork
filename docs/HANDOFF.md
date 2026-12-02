@@ -422,8 +422,10 @@ alone.
   groups changed, when the old copy is removed from every index, and ingest names it and exits non-zero
   (D28). One sync runs at a time on a database; a sync with no corpus documents is refused.
 - **Comparison retriever:** `ts_rank` on `tsv` as a fourth sparse option in the eval only (D17).
-- `docs/RETRIEVAL.md`: `EXPLAIN ANALYZE` of a dense query showing the HNSW index used, the same query
-  with a selective filter, and what changes with `hnsw.ef_search`. Include the **sixth run of the same
+- `docs/RETRIEVAL.md`: `EXPLAIN ANALYZE` of a dense query as the app runs it (at `hnsw.ef_search = 400`,
+  D29, the planner uses the HNSW graph in the eval database but reads every chunk of the app's
+  4,800, which is exact search), the same query with a selective filter, and what changes with
+  `hnsw.ef_search`. Include the **sixth run of the same
   query through the app's pool** to show the partial index is still used once psycopg prepares the
   statement (D19).
 - **CI gate:** a Postgres service in CI (D28), the fastembed models and the corpora cached (the corpora

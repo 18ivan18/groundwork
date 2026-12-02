@@ -416,10 +416,26 @@ the M2 run above:
 - **Latency:** the 400-token rows were timed while the machine was busy (re-ranked median 2,575 ms
   against 617) and can't be compared.
 
-Raising `ef_search` to 400 makes the planner scan all 4,800 chunks instead of using the graph: exact,
-126 of 126 identical top 20s, 7.5 ms against 1.1. With the graph forced it is 119 of 126 in 1.6 ms
-(docs/RETRIEVAL.md, section 4). Not changed here: it is Ivan's decision, because spec #135 keeps
-searches at 20 candidates as they were.
+### `hnsw.ef_search = 400` (D29)
+
+`results.md` is now this run, on a fresh eval database; the previous one is described above.
+
+- **Dense, Northwind S@6:** 0.58 / 0.81 / 0.77 at 200 / 300 / 400 tokens, now 1.00 at all three, as
+  exact search. Hybrid Northwind S@6 is 1.00 at all three (was 0.88 / 0.96 / 0.96).
+- **Re-ranked:** Success@6 unchanged in every row. sec-10k at 200 tokens: S@8 0.89 to 0.91, S@20 0.93
+  to 0.96. Books at 400: Recall@20 0.65 to 0.69.
+- **Lower:** only ranks 1 to 3 in a few rows, none at S@6: hybrid sec-10k S@1 0.47 to 0.44 (200) and
+  0.49 to 0.47 (300), dense books S@1 0.15 to 0.08 (300), hybrid and dense Northwind multi-hop
+  Recall@6 or @20 1.00 to 0.83 (300; 3 questions).
+- **Relevance gate:** answerable questions kept at 0.60 of 111: 103, 109, 103 before, now 110, 109,
+  109; at 0.55 all 111 at every size. The lowest best similarity of an answerable question went from
+  0.501 to 0.589. At 0.55 one more off-topic question passes at one size (4 of 6 refused, was 5);
+  the app's 0.58 refuses all 6.
+- **Latency, median dense search:** 22 / 17 / 8 ms at 200 / 300 / 400 tokens (the earlier run's
+  7 ms at 200 and 300 used the graph at 40; its 400-token row was timed on a busy machine). Re-ranked
+  281 / 386 / 514 ms.
+- **Plans:** in the eval database the planner kept the graph at 400 and 120 of 126 top 20s equal
+  exact search's. In the app's database alone, 4,800 chunks, it reads them all (docs/RETRIEVAL.md).
 
 ### BM25 against Postgres full-text search
 
