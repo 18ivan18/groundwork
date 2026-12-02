@@ -4,9 +4,9 @@ Run from backend/: uv run python scripts/explain_search.py [--eval] [--index NAM
 
 Prints, for one index (the active one unless --index names another; with --eval, an index the
 last eval run left in the eval database):
-1. the plain top-20 query,
-2. the same with a selective collection filter and pgvector's iterative scan,
-3. the plain query at three hnsw.ef_search values, with the overlap of their results,
+1. the plain top-20 query, with the settings the store gives a search,
+2. the same with a selective collection filter,
+3. the plain query at four hnsw.ef_search values, with the overlap of their results,
 4. with --questions FILE, HNSW's top 20 against exact search for every question in the file,
 5. a search on a pooled connection after at least twelve others, as the API runs it: psycopg
    prepares a query on its fifth run, and after five custom plans Postgres may plan it
@@ -110,11 +110,15 @@ async def main() -> None:
             await register_vector_async(connection)
             await connection.execute(plain_sql, plain)  # warm the cache
             print("## 1. Top 20, no filter\n")
-            print(await explain(connection, plain_sql, plain))
-
-            print(f"\n## 2. Top 20 in {args.collection}, iterative scan\n")
             async with connection.transaction():
-                await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                for setting in store.search_settings(N):
+                    await connection.execute(setting)
+                print(await explain(connection, plain_sql, plain))
+
+            print(f"\n## 2. Top 20 in {args.collection}\n")
+            async with connection.transaction():
+                for setting in store.search_settings(N, SearchFilters()):
+                    await connection.execute(setting)
                 print(await explain(connection, filtered_sql, filtered))
             async with connection.transaction():
                 await connection.execute("SET LOCAL hnsw.iterative_scan = off")
@@ -123,7 +127,7 @@ async def main() -> None:
 
             print("\n## 3. hnsw.ef_search\n")
             exact = await exact_ids(connection, plain_sql, plain)
-            for ef in (10, 40, 100):
+            for ef in (10, 40, 100, 400):
                 async with connection.transaction():
                     await connection.execute(f"SET LOCAL hnsw.ef_search = {ef}")
                     plan = await explain(connection, plain_sql, plain)
@@ -156,13 +160,15 @@ async def main() -> None:
 
         print("\n## 5. A search on a pooled connection after many others\n")
         async with pool.connection() as connection:
-            # As the API runs it: psycopg prepares the statement on its fifth run, and Postgres
-            # may switch to a generic plan from the sixth.
+            # As the API runs it, each search in its own transaction with the store's settings.
             # psycopg prepares on the fifth run; Postgres weighs a generic plan after five custom
             # plans of the prepared statement. Twelve runs get past both.
             for question in SAMPLE_QUESTIONS * 2:
                 sql, params = store.search_sql(embedder.embed_query(question), N)
-                await connection.execute(sql, params)
+                async with connection.transaction():
+                    for setting in store.search_settings(N):
+                        await connection.execute(setting)
+                    await connection.execute(sql, params)
             cursor = await connection.execute(
                 "SELECT name, generic_plans, custom_plans FROM pg_prepared_statements "
                 "WHERE statement LIKE %s",
@@ -174,8 +180,11 @@ async def main() -> None:
             literal = [str(v.tolist()) if isinstance(v, np.ndarray) else v for v in params]
             client = AsyncClientCursor(connection)
             execute = f"EXECUTE {name}(" + ", ".join(["%s"] * len(literal)) + ")"
-            await client.execute(f"EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) {execute}", literal)
-            print(plan_text(await client.fetchall()))
+            async with connection.transaction():
+                for setting in store.search_settings(N):
+                    await connection.execute(setting)
+                await client.execute(f"EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) {execute}", literal)
+                print(plan_text(await client.fetchall()))
     finally:
         await pool.close()
 

@@ -479,6 +479,23 @@ async def unaided_count(pool: Pool, store: PgVectorStore, n: int) -> int:
 
 
 @pytest.mark.db
+async def test_a_search_for_20_looks_at_far_more_than_40_chunks(hnsw_pool: Pool) -> None:
+    """The graph still leads to the 100 nearest chunks, which were deleted and not vacuumed, so a
+    search that stopped at pgvector's default of 40 would find nothing."""
+    store = await hnsw_store(hnsw_pool)
+    directions = arc(300)
+    gone = await store.add(meta("gone"), "h1", chunks(*["gone"] * 100), directions[:100])
+    await store.add(meta("kept"), "h2", chunks(*["kept"] * 200), directions[100:])
+    async with hnsw_pool.connection() as connection:
+        await connection.execute("DELETE FROM chunks WHERE document_id = %s", (int(gone.doc_id),))
+    assert await unaided_count(hnsw_pool, store, 20) < 20
+
+    hits = await store.search(vector(1), 20)
+
+    assert [hit.chunk.text for hit in hits] == ["kept"] * 20
+
+
+@pytest.mark.db
 async def test_dense_search_returns_more_than_40_candidates(hnsw_pool: Pool) -> None:
     store = await hnsw_store(hnsw_pool)
     await store.add(meta("acme"), "h1", chunks(*["text"] * 200), arc(200))

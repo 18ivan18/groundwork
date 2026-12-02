@@ -28,8 +28,9 @@ from groundwork.retrieval import indexes
 from groundwork.retrieval.indexes import IndexInfo, Publication, vector_cast
 from groundwork.retrieval.store import CorpusDocument, DenseHit, normalized_groups
 
-# pgvector's default and limit for hnsw.ef_search, the most chunks one pass over the graph finds.
-_DEFAULT_EF_SEARCH = 40
+# hnsw.ef_search, the most chunks one pass over the graph finds: what every search gets, and
+# pgvector's limit. At pgvector's default of 40 the graph misses documents (docs/RETRIEVAL.md).
+_EF_SEARCH = 400
 _MAX_EF_SEARCH = 1000
 
 # The advisory lock a corpus sync holds. Any number that nothing else in this database locks.
@@ -389,21 +390,27 @@ class PgVectorStore:
         )
         return sql, [query, *params]
 
+    def search_settings(self, n: int, filters: SearchFilters | None = None) -> list[str]:
+        """The SET LOCAL statements a search for n runs first, in its own transaction."""
+        if self._exact:
+            return ["SET LOCAL enable_indexscan = off"]
+        # With this many candidates the planner may judge the graph dearer than reading every
+        # chunk of a small index, and search exactly (docs/RETRIEVAL.md).
+        ef_search = min(max(int(n), _EF_SEARCH), _MAX_EF_SEARCH)
+        settings = [f"SET LOCAL hnsw.ef_search = {ef_search}"]
+        if filters is not None:
+            # pgvector 0.8: keep scanning the graph until n rows pass the filter, rather than
+            # filtering the first ef_search rows and returning fewer than n.
+            settings.append("SET LOCAL hnsw.iterative_scan = strict_order")
+        return settings
+
     async def search(
         self, query_embedding: Sequence[float], n: int, filters: SearchFilters | None = None
     ) -> list[DenseHit]:
         sql, params = self.search_sql(query_embedding, n, filters)
         async with self._pool.connection() as connection, connection.transaction():
-            if self._exact:
-                await connection.execute("SET LOCAL enable_indexscan = off")
-            else:
-                if n > _DEFAULT_EF_SEARCH:
-                    ef_search = min(int(n), _MAX_EF_SEARCH)
-                    await connection.execute(f"SET LOCAL hnsw.ef_search = {ef_search}")
-                if filters is not None:
-                    # pgvector 0.8: keep scanning the graph until n rows pass the filter, rather
-                    # than filtering the first ef_search rows and returning fewer than n.
-                    await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            for setting in self.search_settings(n, filters):
+                await connection.execute(setting)
             cursor = await connection.execute(sql, params)
             rows = await cursor.fetchall()
         hits = []

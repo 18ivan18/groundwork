@@ -914,9 +914,12 @@ async def test_an_unfiltered_search_is_full_after_documents_near_it_are_gone(
 
     assert report.names("removed" if change == "removed" else "replaced") == ["runbooks/near-md"]
     assert chunks - await library.store.count_chunks() > 40
+    # The bare query, at pgvector's default hnsw.ef_search: `search` looks at more chunks than are
+    # gone here, and would find 20 without the vacuum.
     searched = PgVectorStore(hnsw_pool, library.store.index)
-    query = FakeEmbedder().embed_query(many(1, "near"))
-    assert len(await searched.search(query, 20)) == 20
+    sql, params = searched.search_sql(FakeEmbedder().embed_query(many(1, "near")), 20)
+    async with hnsw_pool.connection() as connection:
+        assert len(await (await connection.execute(sql, params)).fetchall()) == 20
 
 
 class VacuumLog:
