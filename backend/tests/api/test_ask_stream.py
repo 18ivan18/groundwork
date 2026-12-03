@@ -3,6 +3,7 @@
 Every LLM is a FakeLLM: the answer model streams its script, the rewrite model returns JSON.
 """
 
+import asyncio
 import contextlib
 import json
 import uuid
@@ -20,6 +21,7 @@ from groundwork.container import Container
 from groundwork.db.pool import Pool
 from groundwork.llm.base import LLMError, TextDelta
 from groundwork.llm.fake import FakeLLM, StreamTurn, as_task
+from groundwork.llm.resilient import ResilientLLM, RetryPolicy, Route
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
@@ -335,14 +337,86 @@ async def test_follow_ups_are_never_cached(chat: Chat) -> None:
     assert payload(events, "answer")["cached"] is False
 
 
-async def test_a_filtered_question_is_not_cached(chat: Chat) -> None:
-    """The key has no filters, so a filtered question must not share an unfiltered answer."""
+async def test_a_filtered_question_is_cached_under_its_own_filters(chat: Chat) -> None:
+    """Filters are in the key: a filtered question never shares an unfiltered answer, and the
+    same filters in another order are the same question."""
     chat.answers.replies += ["All [1].", "Filtered [1]."]
+    filters = {"collections": ["sec-10k", "engineering"], "metadata": {"a": "1", "b": "2"}}
+    reordered = {"collections": ["engineering", "sec-10k"], "metadata": {"b": "2", "a": "1"}}
     await chat.ask(await chat.start())
 
-    _, events = await chat.ask(await chat.start(), filters={"collections": ["sec-10k"]})
+    _, filtered = await chat.ask(await chat.start(), filters=filters)
+    _, again = await chat.ask(await chat.start(), filters=reordered)
 
-    assert payload(events, "answer")["answer"] == "Filtered [1]."
+    assert payload(filtered, "answer")["answer"] == "Filtered [1]."
+    assert payload(again, "answer")["cached"] is True
+    assert payload(again, "answer")["answer"] == "Filtered [1]."
+    assert len(chat.answers.calls) == 2
+
+
+async def test_top_k_is_in_the_key_with_the_default_filled_in(chat: Chat) -> None:
+    chat.answers.replies += ["Six [1].", "Two [1]."]
+    await chat.ask(await chat.start())
+
+    _, default = await chat.ask(await chat.start(), top_k=6)
+    _, fewer = await chat.ask(await chat.start(), top_k=2)
+
+    assert payload(default, "answer")["cached"] is True
+    assert payload(fewer, "answer")["cached"] is False
+    assert payload(fewer, "answer")["answer"] == "Two [1]."
+
+
+async def test_an_answer_written_by_a_fallback_model_is_not_cached(
+    app: FastAPI, chat: Chat, retriever: StubRetriever
+) -> None:
+    """The key names the first model; a fallback's answer stored under it would be mislabelled."""
+    busy = FakeLLM([LLMError("busy", transient=True), LLMError("busy", transient=True)])
+    chain = [Route(busy, "first", name="first"), Route(chat.answers, "second", name="second")]
+    llm = ResilientLLM("answer", chain, retry=RetryPolicy(max_attempts=1))
+    service = QAService(
+        retriever, llm, load_prompt("answer"), top_k=6, min_relevance=0.5, max_tokens=100
+    )
+    app.dependency_overrides[get_qa_service] = lambda: service
+    chat.answers.replies += ["Fallback [1].", "Fallback again [1]."]
+
+    _, first = await chat.ask(await chat.start())
+    _, again = await chat.ask(await chat.start())
+
+    assert payload(first, "answer")["model"] == "second"
+    assert payload(again, "answer")["cached"] is False
+    assert payload(again, "answer")["answer"] == "Fallback again [1]."
+    assert len(busy.calls) == 2
+
+
+async def test_time_to_first_token_counts_from_the_start_of_the_request(chat: Chat) -> None:
+    """The rewrite happens before the search, and the user waits for it too."""
+    conversation = await chat.start()
+    chat.answers.replies += ["Anvils sell [1].", "In 2026 too [1]."]
+    chat.rewrites.replies.append('{"question": "Who sells anvils in 2026?"}')
+    await chat.ask(conversation)
+    rewrite = chat.rewrites.complete_json
+
+    async def slow_rewrite(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.2)
+        return await rewrite(*args, **kwargs)
+
+    chat.rewrites.complete_json = slow_rewrite  # type: ignore[method-assign]
+
+    _, events = await chat.ask(conversation, question="And in 2026?")
+
+    first_token = payload(events, "answer")["timings_ms"]["first_token"]
+    assert first_token is not None and first_token >= 200
+
+
+async def test_a_long_first_question_is_cut_at_a_word_for_the_title(chat: Chat) -> None:
+    question = "What " + "does the anvil cost " * 6 + "in total?"
+    chat.answers.replies.append("Anvils cost 40 EUR [1].")
+    await chat.ask(await chat.start(), question=question)
+
+    [listed] = (await chat.client("alice").get("/api/conversations")).json()
+
+    assert listed["title"].endswith(" …") and len(listed["title"]) <= 82
+    assert question.startswith(listed["title"].removesuffix(" …") + " ")
 
 
 async def test_an_error_is_not_cached(chat: Chat) -> None:

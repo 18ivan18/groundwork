@@ -5,12 +5,16 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from api_helpers import ClientFactory
+from api_helpers import ClientFactory, StubRetriever
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
+from groundwork.domain.models import UNRESTRICTED
+from groundwork.llm.fake import FakeLLM, as_task
 from groundwork.observability.tracing import JsonLinesExporter
+from groundwork.prompts.loader import load_prompt
+from groundwork.qa.service import Finished, QAService
 
 QUESTION = "Who sells anvils to coyotes?"
 
@@ -101,3 +105,32 @@ def test_an_unusable_request_id_is_replaced(make_client: ClientFactory, given: s
     response = make_client().get("/api/config", headers={"X-Request-ID": given})
 
     assert len(response.headers["X-Request-ID"]) == 32
+
+
+async def test_a_streamed_answer_writes_the_same_spans(
+    retriever: StubRetriever, spans: Path
+) -> None:
+    service = QAService(
+        retriever,
+        as_task(FakeLLM(["ACME sells anvils [1]."])),
+        load_prompt("answer"),
+        top_k=6,
+        min_relevance=0.5,
+        max_tokens=100,
+    )
+
+    steps = [step async for step in service.stream(QUESTION, access=UNRESTRICTED)]
+
+    assert isinstance(steps[-1], Finished)
+    by_name = {r["name"]: r for r in read(spans)}
+    assert {"qa.ask", "qa.retrieve", "qa.generate", "qa.citations", "llm.call"} <= set(by_name)
+    ask = by_name["qa.ask"]
+    for name in ("qa.retrieve", "qa.generate", "qa.citations"):
+        assert by_name[name]["parent_id"] == ask["span_id"]
+    assert by_name["llm.call"]["parent_id"] == by_name["qa.generate"]["span_id"]
+    attributes = ask["attributes"]
+    assert isinstance(attributes, dict)
+    assert attributes["prompt_version"].startswith("answer-")
+    assert attributes["cited"] == 1 and attributes["retrieved"] == 3
+    assert attributes["model"] == "fake" and attributes["streamed"] is True
+    assert "first_token_ms" in attributes

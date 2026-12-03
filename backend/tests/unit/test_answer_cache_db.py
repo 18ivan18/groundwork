@@ -14,6 +14,7 @@ def key_for(groups: list[str], generation: int = 1) -> str:
         generation=generation,
         prompt_version="answer/v4",
         model="test-model",
+        top_k=6,
     )
 
 

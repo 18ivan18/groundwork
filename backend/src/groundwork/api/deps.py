@@ -4,6 +4,7 @@ from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request, status
 
+from groundwork.api.answers import render_reply
 from groundwork.auth import Authenticator, UnauthenticatedError
 from groundwork.config import Settings
 from groundwork.container import Container
@@ -11,6 +12,7 @@ from groundwork.domain.users import User
 from groundwork.ingestion.uploads import UploadService
 from groundwork.library import LibraryService
 from groundwork.qa.cache import AnswerCache
+from groundwork.qa.chat import ChatService
 from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.rewrite import QueryRewriter
 from groundwork.qa.service import QAService
@@ -81,3 +83,18 @@ QAServiceDep = Annotated[QAService, Depends(get_qa_service)]
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 RewriterDep = Annotated[QueryRewriter, Depends(get_rewriter)]
 AnswerCacheDep = Annotated[AnswerCache | None, Depends(get_answer_cache)]
+
+
+def get_chat(
+    service: QAServiceDep,
+    rewriter: RewriterDep,
+    conversations: ConversationsDep,
+    cache: AnswerCacheDep,
+    container: ContainerDep,
+) -> ChatService:
+    return ChatService(
+        service, rewriter, conversations, container.store, render=render_reply, cache=cache
+    )
+
+
+ChatDep = Annotated[ChatService, Depends(get_chat)]

@@ -1,0 +1,300 @@
+"""A question asked in a conversation (#67): rewrite, answer cache, streamed answer, stored turn.
+
+`ChatService.ask` yields the turn's steps as they happen; the API sends each as an event. The
+steps, in order: `Rewritten` (follow-ups only), then either `Retrieval`, any `Token`s (both from
+`QAService.stream`) or a `CacheHit`, and last `Replied`. A failure raises instead of `Replied`.
+
+The turn is stored only once its answer is final (D32): an error, or a caller that stops
+reading, stores neither the question nor a half answer.
+"""
+
+import asyncio
+import dataclasses
+import logging
+import time
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from groundwork.domain.models import SearchFilters
+from groundwork.domain.users import User
+from groundwork.qa.cache import AnswerCache, cache_key
+from groundwork.qa.conversations import Conversation, ConversationStore, StoredMessage
+from groundwork.qa.rewrite import QueryRewriter, Turn
+from groundwork.qa.service import Answer, Finished, QAService, Refusal, Retrieval, Token
+from groundwork.retrieval.indexes import IndexInfo, Publication
+
+logger = logging.getLogger(__name__)
+
+JSON = dict[str, Any]
+
+# The conversation list shows the first question, cut at a word to about this many characters.
+TITLE_CHARS = 80
+
+
+def title_from(question: str) -> str:
+    """A conversation's title: its first question, cut at a word boundary when long."""
+    question = " ".join(question.split())
+    if len(question) <= TITLE_CHARS:
+        return question
+    return question[:TITLE_CHARS].rsplit(" ", 1)[0] + " …"
+
+
+@dataclass(frozen=True)
+class Reply:
+    """A checked answer as users see it, in the API's JSON: what is sent, stored in the
+    conversation and cached. The API renders it once from an `Answer` (highlights included), so
+    a stored or cached copy reads back exactly as it was sent. `model` is None when no model
+    wrote it."""
+
+    answer: str
+    insufficient_evidence: bool
+    refusal: Refusal | None
+    sources: list[JSON]
+    retrieved: list[JSON]
+    model: str | None
+    prompt_version: str
+
+    def to_json(self) -> JSON:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_json(cls, data: JSON) -> "Reply | None":
+        """The reply a cache entry holds; None when the entry no longer fits."""
+        if set(data) != {field.name for field in dataclasses.fields(cls)}:
+            return None
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class Timings:
+    """Milliseconds. `first_token_ms` counts from the start of the request (QAService.stream)."""
+
+    retrieval_ms: int = 0
+    generation_ms: int = 0
+    first_token_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class TurnUsage:
+    """What one answer cost, stored with it for operators. Token counts and cost are None when
+    the LLM was not called, its provider does not report them, or the answer was cached."""
+
+    model: str | None
+    prompt_version: str
+    cached: bool
+    timings: Timings
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+    def to_json(self) -> JSON:
+        usage = dataclasses.asdict(self)
+        timings = usage.pop("timings")
+        usage["timings_ms"] = {
+            "retrieval": timings["retrieval_ms"],
+            "generation": timings["generation_ms"],
+            "first_token": timings["first_token_ms"],
+        }
+        return usage
+
+
+@dataclass(frozen=True)
+class Rewritten:
+    """A follow-up and the standalone question searched for instead."""
+
+    question: str
+    rewritten: str
+
+
+@dataclass(frozen=True)
+class CacheHit:
+    """The answer comes from the answer cache: no search, no tokens."""
+
+    reply: Reply
+
+
+@dataclass(frozen=True)
+class Replied:
+    """The final answer, stored as `message_id` in the conversation."""
+
+    message_id: int
+    reply: Reply
+    timings: Timings
+    cached: bool
+    rewrite: str | None
+
+
+ChatStep = Rewritten | Retrieval | Token | CacheHit | Replied
+
+
+class PublishedIndex(Protocol):
+    """Where answers come from: the active index and its latest publication (ChunkStore)."""
+
+    @property
+    def index(self) -> IndexInfo: ...
+
+    async def publication(self) -> Publication: ...
+
+
+class ChatService:
+    def __init__(
+        self,
+        qa: QAService,
+        rewriter: QueryRewriter,
+        conversations: ConversationStore,
+        published: PublishedIndex,
+        *,
+        render: Callable[[Answer], Reply],
+        cache: AnswerCache | None = None,
+    ) -> None:
+        self._qa = qa
+        self._rewriter = rewriter
+        self._conversations = conversations
+        self._published = published
+        self._render = render
+        self._cache = cache
+
+    async def ask(
+        self,
+        user: User,
+        conversation: Conversation,
+        history: Sequence[StoredMessage],
+        question: str,
+        filters: SearchFilters | None = None,
+        top_k: int | None = None,
+        *,
+        trace_id: str | None = None,
+    ) -> AsyncGenerator[ChatStep]:
+        """The turn's steps (see the module). Raises LLMError if a provider fails."""
+        # Time to first token counts from here, so it includes the rewrite and the cache lookup.
+        started = time.perf_counter()
+        budget = self._qa.new_budget()
+        rewritten: str | None = None
+        if history:
+            turns = [Turn(m.role, m.content) for m in history if m.content]
+            rewritten = await self._rewriter.rewrite(question, turns, budget=budget)
+            yield Rewritten(question, rewritten)
+
+        # Follow-ups depend on their history, so only first questions are cached.
+        key = None if history else await self._cache_key(user, question, filters, top_k)
+        if key is not None and (reply := await self._cached(key)) is not None:
+            yield CacheHit(reply)
+            usage = TurnUsage(reply.model, reply.prompt_version, cached=True, timings=Timings())
+            message_id = await self._store(
+                conversation, question, rewritten, reply, usage, trace_id
+            )
+            yield Replied(message_id, reply, Timings(), cached=True, rewrite=rewritten)
+            return
+
+        answer: Answer | None = None
+        stream = self._qa.stream(
+            rewritten or question,
+            filters,
+            top_k,
+            access=user.access,
+            budget=budget,
+            started=started,
+        )
+        async with aclosing(stream) as steps:
+            async for step in steps:
+                if isinstance(step, Finished):
+                    answer = step.answer
+                else:
+                    yield step
+        assert answer is not None
+
+        reply = self._render(answer)
+        timings = Timings(answer.retrieval_ms, answer.generation_ms, answer.first_token_ms)
+        usage = TurnUsage(
+            reply.model,
+            answer.prompt_version,
+            cached=False,
+            timings=timings,
+            input_tokens=answer.input_tokens,
+            output_tokens=answer.output_tokens,
+            cost_usd=answer.cost_usd,
+        )
+        message_id = await self._store(conversation, question, rewritten, reply, usage, trace_id)
+        if key is not None and self._cacheable(answer):
+            assert self._cache is not None
+            await self._cache.put(key, reply.to_json())
+        yield Replied(message_id, reply, timings, cached=False, rewrite=rewritten)
+
+    def _cacheable(self, answer: Answer) -> bool:
+        """Gate and model refusals are cached. A reply discarded for citing nothing is a failure
+        worth asking again, and a fallback model's answer would be filed under the first model's
+        name in the key."""
+        if answer.refusal == "no_citations":
+            return False
+        return answer.model in ("", self._qa.model)
+
+    async def _cache_key(
+        self, user: User, question: str, filters: SearchFilters | None, top_k: int | None
+    ) -> str | None:
+        if self._cache is None:
+            return None
+        # Read fresh: the store's index info is a startup snapshot, stale after a publish.
+        publication = await self._published.publication()
+        return cache_key(
+            groups=user.groups,
+            question=question,
+            filters=filters,
+            top_k=self._qa.effective_top_k(top_k),
+            index_id=self._published.index.id,
+            generation=publication.generation,
+            prompt_version=self._qa.prompt_version,
+            model=self._qa.model,
+        )
+
+    async def _cached(self, key: str) -> Reply | None:
+        assert self._cache is not None
+        entry = await self._cache.get(key)
+        if entry is None:
+            return None
+        reply = Reply.from_json(entry)
+        if reply is None:
+            logger.warning("Ignored an answer-cache entry that no longer fits a reply")
+        return reply
+
+    async def _store(
+        self,
+        conversation: Conversation,
+        question: str,
+        rewritten: str | None,
+        reply: Reply,
+        usage: TurnUsage,
+        trace_id: str | None,
+    ) -> int:
+        """Store the question and its answer; the answer's message id. Shielded, so a caller
+        that leaves while it runs cannot store the question without its answer."""
+        return await asyncio.shield(
+            self._store_turn(conversation, question, rewritten, reply, usage, trace_id)
+        )
+
+    async def _store_turn(
+        self,
+        conversation: Conversation,
+        question: str,
+        rewritten: str | None,
+        reply: Reply,
+        usage: TurnUsage,
+        trace_id: str | None,
+    ) -> int:
+        await self._conversations.add_message(
+            conversation.id, "user", question, rewrite=rewritten, trace_id=trace_id
+        )
+        stored = await self._conversations.add_message(
+            conversation.id,
+            "assistant",
+            reply.answer,
+            sources=reply.sources,
+            refusal=reply.refusal,
+            usage=usage.to_json(),
+            trace_id=trace_id,
+        )
+        # The server names a conversation after its first question; clients send no title.
+        if conversation.title is None:
+            await self._conversations.set_title_if_empty(conversation.id, title_from(question))
+        return stored.id

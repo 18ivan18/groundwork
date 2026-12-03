@@ -174,7 +174,23 @@ class Timings(BaseModel):
     generation: int = Field(description="Milliseconds spent in the LLM. 0 if it was not called.")
 
 
-class AskResponse(BaseModel):
+class AnswerBody(BaseModel):
+    """A checked answer: what `/api/ask` returns and the stream's `answer` event carries."""
+
+    answer: str = Field(description="Empty when insufficient_evidence is true.")
+    insufficient_evidence: bool = Field(
+        description="True when the documents do not support an answer, so none was written."
+    )
+    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
+    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
+    model: str | None = Field(
+        description="The model that wrote the answer; null when none did, as when the relevance "
+        "gate answered."
+    )
+    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
+
+
+class AskResponse(AnswerBody):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -191,17 +207,7 @@ class AskResponse(BaseModel):
         }
     )
 
-    answer: str = Field(description="Empty when insufficient_evidence is true.")
-    insufficient_evidence: bool = Field(
-        description="True when the documents do not support an answer, so none was written."
-    )
-    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
-    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
     timings_ms: Timings = Field(description="Where the time went.")
-    model: str | None = Field(
-        description="The model that wrote the answer; null when the relevance gate answered."
-    )
-    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
 
 
 class DocumentResponse(BaseModel):
@@ -476,26 +482,20 @@ class TokenEvent(BaseModel):
 
 class StreamTimings(Timings):
     first_token: int | None = Field(
-        description="Milliseconds from the start of the search to the model's first token; "
-        "null when no token was streamed."
+        description="Milliseconds from the start of the request (the follow-up rewrite and "
+        "the cache lookup included) to the model's first token; null when no token was streamed."
     )
 
 
-class AnswerEvent(BaseModel):
+class AnswerEvent(AnswerBody):
     """The checked answer. It replaces the streamed preview (D24)."""
 
     message_id: int = Field(description="The stored answer's ID in the conversation.")
-    answer: str = Field(description="Empty when insufficient_evidence is true.")
-    insufficient_evidence: bool = Field(description="True when no answer was written.")
     refusal: Literal["gate", "model", "no_citations"] | None = Field(
         description="Why no answer was written: the relevance gate, the model found no "
         "evidence, or its reply cited nothing it was given."
     )
-    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
-    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
     timings_ms: StreamTimings = Field(description="Where the time went; zeros for a cache hit.")
-    model: str | None = Field(description="The model that wrote the answer; null if none did.")
-    prompt_version: str = Field(description="The answer prompt's version, such as answer-5.")
     cached: bool = Field(description="True when the answer comes from the answer cache.")
     rewrite: str | None = Field(
         description="The standalone question a follow-up was rewritten to; null otherwise."
