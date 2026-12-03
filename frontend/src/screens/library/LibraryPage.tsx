@@ -76,7 +76,7 @@ export function LibraryPage() {
   const facets = useQuery({ queryKey: queryKeys.libraryFacets(), queryFn: getLibraryFacets });
   // The shell already reads /api/health; only an admin's header shows its chunk total.
   const health = useQuery({ queryKey: queryKeys.health(), queryFn: getHealth });
-  const indexChunks = isAdmin === true ? health.data?.chunks : undefined;
+  const indexChunks = isAdmin === true ? (health.data?.chunks ?? undefined) : undefined;
   const jobs = useLibraryJobs();
 
   const visible = filtered

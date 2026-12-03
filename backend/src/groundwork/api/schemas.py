@@ -48,8 +48,13 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = Field(description="Always `ok`: a failing service does not answer.")
     llm_provider: str = Field(description="The configured LLM adapter.")
     embedder: str = Field(description="The embedding model behind the index.")
-    documents: int = Field(description="Documents in the library.")
-    chunks: int = Field(description="Passages in the index.")
+    documents: int | None = Field(
+        description="Documents in the active index, all users' together. Admins only; null "
+        "for everyone else, whose count would reveal documents they can't see."
+    )
+    chunks: int | None = Field(
+        description="Passages in the active index. Admins only, like `documents`."
+    )
     active_index: str | None = Field(
         description="The name of the chunk index this service searches."
     )

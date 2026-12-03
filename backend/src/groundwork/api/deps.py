@@ -30,6 +30,15 @@ def get_user(request: Request) -> User:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
 
 
+def get_optional_user(request: Request) -> User | None:
+    """The user, or None without a valid `X-User`: for routes that also answer anonymously."""
+    authenticator = cast(Authenticator, request.app.state.authenticator)
+    try:
+        return authenticator.authenticate(request.headers)
+    except UnauthenticatedError:
+        return None
+
+
 def get_qa_service(request: Request) -> QAService:
     return cast(QAService, request.app.state.qa_service)
 
@@ -44,6 +53,7 @@ def get_library(request: Request) -> LibraryService:
 
 
 CurrentUser = Annotated[User, Depends(get_user)]
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 LibraryDep = Annotated[LibraryService, Depends(get_library)]
 ContainerDep = Annotated[Container, Depends(get_container)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]

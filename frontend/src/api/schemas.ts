@@ -16,8 +16,9 @@ export const HealthSchema = z.object({
   status: z.literal("ok"),
   llm_provider: z.string(),
   embedder: z.string(),
-  documents: z.number(),
-  chunks: z.number(),
+  /** Counts over every user's documents: null except for admins (rule 8). */
+  documents: z.number().nullable(),
+  chunks: z.number().nullable(),
   /** The name of the chunk index searches use; null before one is built. */
   active_index: z.string().nullable(),
 });
