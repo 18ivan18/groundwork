@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { Source } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { retrievalLine, sourceLocation, sourceTitle, unwrapExcerpt } from "@/lib/format";
+import { markRanges } from "@/lib/highlights";
 
 interface SourceCardProps {
   source: Source;
@@ -10,11 +11,23 @@ interface SourceCardProps {
   showDetails: boolean;
 }
 
+/** The element id a citation chip scrolls to. */
+export function sourceElementId(id: number): string {
+  return `src-${id}`;
+}
+
 export function SourceCard({ source, highlighted, showDetails }: SourceCardProps) {
   const [expanded, setExpanded] = useState(false);
+  // A chip that points here opens the whole passage, so its highlighted sentences are in view.
+  useEffect(() => {
+    if (highlighted) setExpanded(true);
+  }, [highlighted]);
+
+  // unwrapExcerpt swaps newlines one for one, so the API's offsets into `excerpt` still hold.
+  const pieces = markRanges(unwrapExcerpt(source.excerpt), source.highlights ?? []);
   return (
     <li
-      id={`src-${source.id}`}
+      id={sourceElementId(source.id)}
       // -1 lets a citation chip move keyboard focus here without adding a tab stop.
       tabIndex={-1}
       data-highlighted={highlighted}
@@ -32,7 +45,15 @@ export function SourceCard({ source, highlighted, showDetails }: SourceCardProps
       <p
         className={`rounded-lg bg-muted p-3 text-sm leading-[1.55] whitespace-pre-line text-secondary-foreground ${expanded ? "" : "line-clamp-4"}`}
       >
-        {unwrapExcerpt(source.excerpt)}
+        {pieces.map((piece, index) =>
+          piece.marked ? (
+            <mark key={index} className="rounded-[2px] bg-mark px-px text-inherit">
+              {piece.text}
+            </mark>
+          ) : (
+            piece.text
+          ),
+        )}
       </p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         {showDetails && (

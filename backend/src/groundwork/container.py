@@ -14,10 +14,15 @@ from groundwork.ingestion.uploads import UploadService
 from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
 from groundwork.prompts.loader import load_prompt
+from groundwork.qa.cache import AnswerCache
+from groundwork.qa.conversations import ConversationStore
+from groundwork.qa.rewrite import REWRITE_MAX_TOKENS, QueryRewriter
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import (
+    CachingEmbedder,
     Embedder,
     FastEmbedEmbedder,
+    QueryEmbeddingCache,
     SentenceTransformerEmbedder,
 )
 from groundwork.retrieval.hybrid import HybridRetriever
@@ -47,6 +52,10 @@ class Container:
     users: Mapping[str, User]
     # Postgres's in the app; tests without a database get one in memory.
     jobs: JobQueue = field(default_factory=MemoryJobQueue)
+    # Postgres only: None in tests without a database, where the conversation routes answer 503.
+    conversations: ConversationStore | None = None
+    # Postgres only, like `conversations`: without it nothing is cached.
+    answer_cache: AnswerCache | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,7 @@ class Services:
 
     qa: QAService
     uploads: UploadService
+    rewriter: QueryRewriter
 
 
 def build_router(settings: Settings) -> LLMRouter:
@@ -65,12 +75,29 @@ def build_router(settings: Settings) -> LLMRouter:
     return router
 
 
+def build_rewriter(settings: Settings, router: LLMRouter) -> QueryRewriter:
+    """The follow-up rewriter: the rewrite task's LLM and the newest rewrite prompt. Raises
+    ValueError when the rewrite task has no model with a key."""
+    return QueryRewriter(
+        router.for_task("rewrite"),
+        load_prompt("rewrite", directory=settings.prompts_dir),
+        max_tokens=REWRITE_MAX_TOKENS,
+    )
+
+
 def build_embedder(settings: Settings) -> Embedder:
     match settings.embedding_provider:
         case "fastembed":
             return FastEmbedEmbedder(settings.embedding_model)
         case "sentence_transformers":
             return SentenceTransformerEmbedder(settings.embedding_model, settings.embedding_device)
+
+
+def query_embedder(settings: Settings, embedder: Embedder) -> Embedder:
+    """The embedder for searching: query vectors cached by model and text. Ingestion uses the
+    plain one, since each document is embedded once."""
+    cache = QueryEmbeddingCache(settings.query_embedding_cache_size)
+    return CachingEmbedder(embedder, settings.embedding_model, cache)
 
 
 def settings_index_spec(settings: Settings, dimension: int) -> IndexSpec:
@@ -152,7 +179,9 @@ def build_services(
     # The generation is read before every search (one row by primary key), so a change made
     # through any API worker reaches the next search in every other one.
     sparse = SparseCache(store, bm25_root(settings), check_seconds=0)
-    retriever = make_retriever(settings, embedder, store, sparse, build_reranker(settings))
+    retriever = make_retriever(
+        settings, query_embedder(settings, embedder), store, sparse, build_reranker(settings)
+    )
     return Services(
         qa=QAService(
             retriever,
@@ -169,6 +198,7 @@ def build_services(
             data_dir=settings.data_dir,
             max_bytes=settings.max_upload_mb * 1024 * 1024,
         ),
+        rewriter=build_rewriter(settings, router),
     )
 
 

@@ -1,15 +1,28 @@
 import { describe, expect, it } from "vitest";
 
-import { makeDocument, makeDocumentDetail, makeJob } from "@/test/fixtures";
+import {
+  makeAnswerEvent,
+  makeConversation,
+  makeDocument,
+  makeDocumentDetail,
+  makeJob,
+  makeMessage,
+  makeNorthwindSource,
+} from "@/test/fixtures";
 
 import {
+  AnswerEventSchema,
   BulkDeleteResponseSchema,
   CollectionListSchema,
+  ConversationListSchema,
   DocumentDetailSchema,
   DocumentListSchema,
   HealthSchema,
   JobListSchema,
   LibraryFacetsSchema,
+  MessageListSchema,
+  RetrievalEventSchema,
+  SourceSchema,
   UserSchema,
 } from "./schemas";
 
@@ -82,5 +95,35 @@ describe("response schemas", () => {
   it("accept the current user", () => {
     const me = { user_id: "hana", display_name: "Hana (HR)", groups: ["everyone", "hr"] };
     expect(UserSchema.parse(me)).toEqual(me);
+  });
+
+  it("accept conversations and their messages, whose sources may be null", () => {
+    const conversations = [makeConversation(), makeConversation({ id: "c-2", title: null })];
+    expect(ConversationListSchema.parse(conversations)).toEqual(conversations);
+    const messages = [
+      makeMessage(),
+      makeMessage({
+        id: 2,
+        role: "assistant",
+        content: "Up to 150 EUR [1].",
+        sources: [makeNorthwindSource(1, { highlights: [{ start: 56, end: 112 }] })],
+      }),
+      makeMessage({ id: 3, role: "assistant", content: "", refusal: "Not covered." }),
+    ];
+    expect(MessageListSchema.parse(messages)).toEqual(messages);
+    expect(MessageListSchema.safeParse([makeMessage({ role: "system" as "user" })]).success).toBe(
+      false,
+    );
+  });
+
+  it("accept the stream's answer and retrieval events, and sources without highlights", () => {
+    const answer = makeAnswerEvent({ timings_ms: { retrieval: 5, generation: 0, first_token: null } });
+    expect(AnswerEventSchema.parse(answer)).toEqual(answer);
+    expect(SourceSchema.safeParse(makeNorthwindSource(1, { highlights: undefined })).success).toBe(
+      true,
+    );
+    const retrieval = { passages: answer.retrieved, gate: "refused", cached: false };
+    expect(RetrievalEventSchema.parse(retrieval)).toEqual(retrieval);
+    expect(RetrievalEventSchema.safeParse({ ...retrieval, gate: "maybe" }).success).toBe(false);
   });
 });

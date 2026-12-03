@@ -1,0 +1,11 @@
+{"type": "run", "model": "openai/gpt-oss-20b", "prompt": "rewrite-1", "corpora_version": "corpora-v1", "started_at": "2026-12-03T17:27:44+00:00"}
+{"type": "rewrite", "id": "fu-01", "rewrite": "How many full-time equivalent employees did Microsoft have at the end of fiscal 2026?"}
+{"type": "rewrite", "id": "fu-02", "rewrite": "How much of Apple's total net sales in fiscal 2026 came from the iPhone?"}
+{"type": "rewrite", "id": "fu-03", "rewrite": "What was Microsoft's effective tax rate for fiscal 2025?"}
+{"type": "rewrite", "id": "fu-04", "rewrite": "How much of NVIDIA's revenue for fiscal year 2026 came from Data Center?"}
+{"type": "rewrite", "id": "fu-05", "rewrite": "How do I get finished Kubernetes Jobs cleaned up automatically?"}
+{"type": "rewrite", "id": "fu-06", "rewrite": "Is the size limit of a ConfigMap the same as that of an individual Secret?"}
+{"type": "rewrite", "id": "fu-07", "rewrite": "What is the default maxUnavailable of a Deployment?"}
+{"type": "rewrite", "id": "fu-08", "rewrite": "How often must the status page be updated during a SEV1 incident?"}
+{"type": "rewrite", "id": "fu-09", "rewrite": "Who approves the ledgerdb failover?"}
+{"type": "rewrite", "id": "fu-10", "rewrite": "And how much can I claim for meals per day?"}

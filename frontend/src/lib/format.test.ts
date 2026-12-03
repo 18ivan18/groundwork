@@ -11,9 +11,9 @@ import {
   retrievalLine,
   sourceLocation,
   sourceTitle,
+  unwrapExcerpt,
   uploadLimits,
 } from "./format";
-import { buildScopes } from "./scopes";
 
 function makeDocument(overrides: Partial<LibraryDocument> = {}): LibraryDocument {
   return {
@@ -107,18 +107,14 @@ describe("library labels", () => {
   });
 });
 
-describe("buildScopes", () => {
-  it("offers every collection in the library once, sorted", () => {
-    const documents = [
-      makeDocument({ collection_id: "sec-10k" }),
-      makeDocument({ collection_id: "books" }),
-      makeDocument({ collection_id: "sec-10k" }),
-    ];
+describe("unwrapExcerpt", () => {
+  it("rejoins wrapped lines but keeps table rows, without changing the length", () => {
+    const excerpt = "Hotel costs are\nreimbursed per night.\nCity      Limit\nLondon    220";
 
-    expect(buildScopes(documents).map((scope) => [scope.label, scope.filters])).toEqual([
-      ["All documents", undefined],
-      ["books", { collections: ["books"] }],
-      ["sec-10k", { collections: ["sec-10k"] }],
-    ]);
+    const unwrapped = unwrapExcerpt(excerpt);
+
+    expect(unwrapped).toBe("Hotel costs are reimbursed per night.\nCity      Limit\nLondon    220");
+    // Highlight offsets from the API point into the raw excerpt, so they must still hold.
+    expect(unwrapped).toHaveLength(excerpt.length);
   });
 });

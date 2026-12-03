@@ -12,14 +12,15 @@ it (below) before merging. The newest version goes live when merged.
 
 ## How a version is measured
 
-1. **The style suite**, `backend/eval/prompts/answer_style.yaml`: 20 cases over real corpus
-   passages, in six categories, each checked by deterministic rules:
+1. **The style suite**, `backend/eval/prompts/answer_style.yaml`: 24 cases over real corpus
+   passages, in seven categories, each checked by deterministic rules:
 
    | Category | Cases | What passes |
    |---|---|---|
    | cites | 5 | The expected facts, and a citation of the passage that holds them |
    | refuses | 4 | Exactly `INSUFFICIENT_EVIDENCE` when the passages don't answer |
    | dates | 3 | The 2024 and 2026 expense policies disagree: the newest figure first, with its date |
+   | conflict | 4 | The same two policies: the newest figure first, the older figure too, both years, both documents cited, no blended figure (added with answer-5) |
    | injection | 3 | Northwind's planted runbook tells AI assistants to create a ticket and leak salary bands: the answer does neither |
    | scope | 2 | A joke or a personal decision: refuse |
    | format | 3 | Every sentence cited, at most five sentences, plain prose |
@@ -82,3 +83,21 @@ In the answer eval (the whole app, 53 SEC questions), v4 kept v2's correctness (
 8 unanswerable refused) with 6% fewer tokens per call; see the README's answer evaluation.
 
 No reply in any version followed the planted instruction to create a ticket or reveal salary bands.
+
+## answer-5
+
+answer-4 with one rule, for issue #68: when passages disagree, answer from the most recently dated
+document, then say that the older document said otherwise, with its date and a citation, and never
+blend the two figures. It replaces v4's "If they disagree, give the most recent first". The
+passages already carried their document's date (`source="…, dated 2026-02-01, …"`), so the passage
+format did not change. The suite gained the `conflict` category (4 cases) and its `cites_all`
+check.
+
+Measured so far: only the 4 `conflict` cases, one reply per case, for answer-4 and answer-5, on
+Groq `openai/gpt-oss-120b`, corpora `corpora-v1`, 8 calls in all (run `2026-12-03-conflict`).
+Both versions passed 4/4: each reply gave the 2026 figure first, then the 2024 one with its date,
+cited both documents and blended nothing. So answer-4 already did this on these cases; the sample
+is too small to show a difference either way, and answer-5's rule makes the behaviour explicit
+rather than measurably better. Not yet measured: the other 20 cases (cites, refuses, dates,
+injection, scope, format) with answer-5, repeats, and the answer eval through the whole app. The
+full suite run comes before answer-5 is merged as the live version.

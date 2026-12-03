@@ -1,0 +1,226 @@
+"""Conversations (#65): start one, list them, read one's messages, and ask in one (#67).
+
+A user sees only their own. Another user's conversation is a 404 identical to a missing one, so
+an id reveals nothing about whether it exists.
+"""
+
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, status
+from fastapi import Path as PathParam
+from fastapi.responses import StreamingResponse
+
+from groundwork.api import sse
+from groundwork.api.answers import to_passage
+from groundwork.api.deps import ChatDep, ConversationsDep, CurrentUser
+from groundwork.api.routes_ask import to_filters
+from groundwork.api.schemas import (
+    AnswerEvent,
+    AskRequest,
+    ConversationCreate,
+    ConversationResponse,
+    ErrorEvent,
+    ErrorResponse,
+    MessageResponse,
+    RetrievalEvent,
+    RewriteEvent,
+    SourceResponse,
+    StreamTimings,
+    TokenEvent,
+)
+from groundwork.llm.base import LLMError
+from groundwork.observability.tracing import request_id
+from groundwork.qa.chat import CacheHit, ChatStep, Replied, Rewritten
+from groundwork.qa.conversations import Conversation, StoredMessage
+from groundwork.qa.service import Retrieval, Token
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["conversations"])
+
+ConversationId = Annotated[UUID, PathParam(description="The `id` from the conversation list.")]
+NOT_FOUND_DETAIL = "Conversation not found."
+NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    404: {"model": ErrorResponse, "description": "No such conversation of this user's."}
+}
+
+
+def conversation_response(conversation: Conversation) -> ConversationResponse:
+    return ConversationResponse(
+        id=conversation.id, title=conversation.title, created_at=conversation.created_at
+    )
+
+
+def message_response(message: StoredMessage) -> MessageResponse:
+    # Usage and the trace id are for operators; the chat gets what it shows.
+    return MessageResponse(
+        id=message.id,
+        role=message.role,
+        content=message.content,
+        rewrite=message.rewrite,
+        sources=(
+            None
+            if message.sources is None
+            else [SourceResponse.model_validate(source) for source in message.sources]
+        ),
+        refusal=message.refusal,
+        created_at=message.created_at,
+    )
+
+
+@router.post(
+    "/conversations",
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a conversation",
+    description="An empty conversation of the user's. Ask in it with its `ask/stream` route.",
+)
+async def create_conversation(
+    conversations: ConversationsDep, user: CurrentUser, body: ConversationCreate | None = None
+) -> ConversationResponse:
+    title = body.title if body is not None and body.title else None
+    return conversation_response(await conversations.create(user.user_id, title))
+
+
+@router.get(
+    "/conversations",
+    summary="List conversations",
+    description="The user's own conversations, the most recently active first.",
+)
+async def list_conversations(
+    conversations: ConversationsDep, user: CurrentUser
+) -> list[ConversationResponse]:
+    return [conversation_response(c) for c in await conversations.list(user.user_id)]
+
+
+@router.get(
+    "/conversations/{conversation_id}/messages",
+    summary="Read a conversation",
+    description="Its questions and answers, oldest first. Only the user who started it sees it.",
+    responses=NOT_FOUND,
+)
+async def list_messages(
+    conversation_id: ConversationId, conversations: ConversationsDep, user: CurrentUser
+) -> list[MessageResponse]:
+    messages = await conversations.messages(user.user_id, conversation_id)
+    if messages is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
+    return [message_response(message) for message in messages]
+
+
+# Safe for users whatever went wrong: provider text never reaches them (it can quote a key).
+LLM_FAILED = "The language model could not answer just now. Try again shortly."
+FAILED = "Something went wrong while answering. Try again shortly."
+
+
+def to_event(step: ChatStep) -> bytes:
+    """A step of the turn as its server-sent event."""
+    match step:
+        case Rewritten(question, rewritten):
+            return sse.event("rewrite", RewriteEvent(question=question, rewritten=rewritten))
+        case Retrieval(passages, _, passed_gate):
+            return sse.event(
+                "retrieval",
+                RetrievalEvent(
+                    passages=[to_passage(passage) for passage in passages],
+                    gate="passed" if passed_gate else "refused",
+                    cached=False,
+                ),
+            )
+        case CacheHit(reply):
+            return sse.event(
+                "retrieval",
+                RetrievalEvent.model_validate(
+                    {
+                        "passages": reply.retrieved,
+                        "gate": "refused" if reply.refusal == "gate" else "passed",
+                        "cached": True,
+                    }
+                ),
+            )
+        case Token(text):
+            return sse.event("token", TokenEvent(text=text))
+        case Replied(message_id, reply, timings, cached, rewrite):
+            timings_ms = StreamTimings(
+                retrieval=timings.retrieval_ms,
+                generation=timings.generation_ms,
+                first_token=timings.first_token_ms,
+            )
+            return sse.event(
+                "answer",
+                AnswerEvent.model_validate(
+                    {
+                        **reply.to_json(),
+                        "message_id": message_id,
+                        "timings_ms": timings_ms,
+                        "cached": cached,
+                        "rewrite": rewrite,
+                    }
+                ),
+            )
+
+
+async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
+    """The turn's events, then `done`. A failure ends them with a safe `error` instead of
+    `answer`; the real error is logged. A client that leaves closes `steps`, which stores
+    nothing unfinished."""
+    try:
+        async with aclosing(steps) as each:
+            async for step in each:
+                yield to_event(step)
+    except LLMError as error:
+        logger.error("Streamed answer failed: %s", error, exc_info=error.__cause__ or error)
+        yield sse.event("error", ErrorEvent(message=LLM_FAILED))
+    except Exception:
+        logger.exception("Streamed answer failed")
+        yield sse.event("error", ErrorEvent(message=FAILED))
+    yield sse.event("done", {})
+
+
+@router.post(
+    "/conversations/{conversation_id}/ask/stream",
+    summary="Ask in a conversation, streamed",
+    description=(
+        "Server-sent events, each `event: <name>` and one line of JSON:\\n\\n"
+        "1. `rewrite` (follow-ups only): the standalone question searched for.\\n"
+        "2. `retrieval`: the passages, whether the relevance gate passed, whether cached.\\n"
+        "3. `token`s: the model's raw text, a preview. None when gated or cached.\\n"
+        "4. `answer`: the checked answer, which replaces the preview; or `error`, a message "
+        "safe to show, at any point.\\n"
+        "5. `done`, always last.\\n\\n"
+        "The question and answer are stored in the conversation once the answer is final. "
+        "First questions are answered from the answer cache when the same user groups asked "
+        "them, with the same filters and `top_k`, of the same index generation."
+    ),
+    response_class=StreamingResponse,
+    responses={
+        **NOT_FOUND,
+        200: {"content": {sse.MEDIA_TYPE: {}}, "description": "The answer's events."},
+    },
+)
+async def ask_stream(
+    conversation_id: ConversationId,
+    request: AskRequest,
+    conversations: ConversationsDep,
+    chat: ChatDep,
+    user: CurrentUser,
+) -> StreamingResponse:
+    # Before the stream opens, so a missing conversation is a plain 404.
+    conversation = await conversations.get(user.user_id, conversation_id)
+    history = await conversations.messages(user.user_id, conversation_id)
+    if conversation is None or history is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
+    steps = chat.ask(
+        user,
+        conversation,
+        history,
+        request.question,
+        to_filters(request),
+        request.top_k,
+        # Read here: the events are sent after the request middleware has reset it.
+        trace_id=request_id.get(),
+    )
+    return StreamingResponse(events(steps), media_type=sse.MEDIA_TYPE, headers=sse.HEADERS)

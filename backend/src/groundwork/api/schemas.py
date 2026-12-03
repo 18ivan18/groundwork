@@ -5,6 +5,7 @@ The examples use an invented company, because they appear in the public API docs
 
 from datetime import date, datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
@@ -154,8 +155,18 @@ class PassageResponse(BaseModel):
     retrieval: RetrievalInfo = Field(description="How the two searches ranked this passage.")
 
 
+class Highlight(BaseModel):
+    start: int = Field(ge=0, description="The first character highlighted in `excerpt`.")
+    end: int = Field(ge=0, description="One past the last: `excerpt[start:end]` is highlighted.")
+
+
 class SourceResponse(PassageResponse):
     id: int = Field(description="The number that cites this passage in the answer, as in [1].")
+    highlights: list[Highlight] = Field(
+        default=[],
+        description="The sentences of `excerpt` that support the answer sentences citing this "
+        "passage, in order and not overlapping. Empty when none was found.",
+    )
 
 
 class Timings(BaseModel):
@@ -163,7 +174,23 @@ class Timings(BaseModel):
     generation: int = Field(description="Milliseconds spent in the LLM. 0 if it was not called.")
 
 
-class AskResponse(BaseModel):
+class AnswerBody(BaseModel):
+    """A checked answer: what `/api/ask` returns and the stream's `answer` event carries."""
+
+    answer: str = Field(description="Empty when insufficient_evidence is true.")
+    insufficient_evidence: bool = Field(
+        description="True when the documents do not support an answer, so none was written."
+    )
+    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
+    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
+    model: str | None = Field(
+        description="The model that wrote the answer; null when none did, as when the relevance "
+        "gate answered."
+    )
+    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
+
+
+class AskResponse(AnswerBody):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -180,17 +207,7 @@ class AskResponse(BaseModel):
         }
     )
 
-    answer: str = Field(description="Empty when insufficient_evidence is true.")
-    insufficient_evidence: bool = Field(
-        description="True when the documents do not support an answer, so none was written."
-    )
-    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
-    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
     timings_ms: Timings = Field(description="Where the time went.")
-    model: str | None = Field(
-        description="The model that wrote the answer; null when the relevance gate answered."
-    )
-    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
 
 
 class DocumentResponse(BaseModel):
@@ -377,3 +394,113 @@ class BulkDeleteResponse(BaseModel):
     not_found: list[str] = Field(
         description="Ids that are not documents this user may delete. Nothing says which."
     )
+
+
+class ConversationCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"examples": [{"title": "Travel expenses"}]}
+    )
+
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = Field(
+        default=None,
+        description="The name to show in the conversation list. Blank or left out: none yet.",
+    )
+
+
+class ConversationResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "5f0c6f1e-8a4b-4c1d-9a51-3c7f2b1d9e10",
+                    "title": "Travel expenses",
+                    "created_at": "2025-11-01T09:30:00Z",
+                }
+            ]
+        }
+    )
+
+    id: UUID = Field(description="The conversation's ID, for its messages and questions.")
+    title: str | None = Field(description="The name to show; null until it has one.")
+    created_at: datetime = Field(description="When it was started.")
+
+
+class MessageResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": 12,
+                    "role": "assistant",
+                    "content": "ACME Corp sells its anvils to blacksmiths [1].",
+                    "rewrite": "Who buys ACME Corp's anvils?",
+                    "sources": [{"id": 1, **_EXAMPLE_PASSAGE}],
+                    "refusal": None,
+                    "created_at": "2025-11-01T09:30:04Z",
+                }
+            ]
+        }
+    )
+
+    id: int = Field(description="The message's ID; later messages have larger ones.")
+    role: Literal["user", "assistant"] = Field(description="Who wrote it.")
+    content: str = Field(description="The question, or the answer.")
+    rewrite: str | None = Field(
+        description="The standalone question a follow-up was rewritten to before searching; "
+        "null when it was not rewritten."
+    )
+    sources: list[SourceResponse] | None = Field(
+        description="The passages an answer cites, as they were when it was written."
+    )
+    refusal: str | None = Field(description="Why no answer was written, when none was.")
+    created_at: datetime = Field(description="When it was stored.")
+
+
+# The events of `POST /api/conversations/{id}/ask/stream`, in order: `rewrite` (follow-ups only),
+# `retrieval`, `token`s, `answer` or `error`, then `done`.
+
+
+class RewriteEvent(BaseModel):
+    question: str = Field(description="The question as asked.")
+    rewritten: str = Field(description="The standalone question searched for.")
+
+
+class RetrievalEvent(BaseModel):
+    passages: list[PassageResponse] = Field(description="Every passage retrieved.")
+    gate: Literal["passed", "refused"] = Field(
+        description="`refused` when no passage is relevant enough: no tokens follow, and the "
+        "answer is a refusal."
+    )
+    cached: bool = Field(description="True when the answer comes from the answer cache.")
+
+
+class TokenEvent(BaseModel):
+    text: str = Field(
+        description="Raw model text, a preview: its citations are unchecked until `answer`."
+    )
+
+
+class StreamTimings(Timings):
+    first_token: int | None = Field(
+        description="Milliseconds from the start of the request (the follow-up rewrite and "
+        "the cache lookup included) to the model's first token; null when no token was streamed."
+    )
+
+
+class AnswerEvent(AnswerBody):
+    """The checked answer. It replaces the streamed preview (D24)."""
+
+    message_id: int = Field(description="The stored answer's ID in the conversation.")
+    refusal: Literal["gate", "model", "no_citations"] | None = Field(
+        description="Why no answer was written: the relevance gate, the model found no "
+        "evidence, or its reply cited nothing it was given."
+    )
+    timings_ms: StreamTimings = Field(description="Where the time went; zeros for a cache hit.")
+    cached: bool = Field(description="True when the answer comes from the answer cache.")
+    rewrite: str | None = Field(
+        description="The standalone question a follow-up was rewritten to; null otherwise."
+    )
+
+
+class ErrorEvent(BaseModel):
+    message: str = Field(description="A message that is safe to show to users.")

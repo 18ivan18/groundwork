@@ -37,6 +37,7 @@
   --color-error-fg: var(--error-fg);
   --color-dropzone-border: var(--dropzone-border);
   --color-dropzone-bg: var(--dropzone-bg);
+  --color-mark: var(--mark);
 }
 
 @layer base {

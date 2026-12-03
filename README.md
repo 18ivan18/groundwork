@@ -20,7 +20,11 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. The API docs are at <http://localhost:8080/api/docs>.
+Open <http://localhost:8080>. The API docs are at <http://localhost:8080/api/docs>. `POST /api/ask`
+answers one question; the chat uses conversations (`POST /api/conversations`, `GET /api/conversations`,
+`GET /api/conversations/{id}/messages`) and streams each answer as server-sent events from
+`POST /api/conversations/{id}/ask/stream`: `rewrite` (follow-ups), `retrieval`, `token`s, then the
+checked `answer` (or `error`) and `done`.
 
 The first start builds the images, downloads the corpora (see [Corpora](#corpora)) and indexes them.
 Later starts take about 10 seconds. `docker compose down` keeps the volumes and `docker compose down -v`
@@ -254,6 +258,21 @@ still correct but cite a passage without the evidence sentence. Retrieval also c
 two runs (M2 and M3), so the difference is not the prompt's alone. Groq's free tier allows 200,000
 tokens a day, which the prompt suite and this run used up: the other collections' questions are
 not yet measured on v4. Prompt caching is not measured, because no Anthropic run was made (D31).
+
+### Streamed chat (M5)
+
+`backend/eval/run_stream_eval.py` asks 30 answerable first questions (all four collections, the
+two contradiction questions included) through `ask/stream` over HTTP as `admin`, then asks them
+again in new conversations ([stream_results.md](backend/eval/stream_results.md), run at `f05ce35`
+with answer prompt v5 on Groq). Uncached, the first token arrived after a median 1.8 s (p90 2.6 s)
+and the answer was done at 1.9 s (p90 2.8 s): `gpt-oss` reasons before it writes, so streaming
+saves little, and 0.7 s of it is retrieval. The second pass was served from the answer cache for
+29 of 30 questions in a median 11 ms (p90 13 ms); the miss was a reply discarded for citing
+nothing, which is not cached by design. 9 of the 30 first-pass answers came from the fallback model
+after Groq rate-limited the primary. Highlights were checked by hand on the 40 sources cited
+([highlight_check.md](backend/eval/highlight_check.md)): 17 correct, 5 partial, 3 wrong, and 15
+with support but nothing highlighted. The deterministic matcher does well on filings and policies
+(numbers to match) and misses paraphrased prose: 10 of the 15 misses are in the books.
 
 ## How hallucination is limited
 

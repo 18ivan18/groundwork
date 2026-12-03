@@ -1,5 +1,8 @@
 import type {
+  AnswerEvent,
   AskResponse,
+  Conversation,
+  Message,
   DocumentDetail,
   Job,
   LibraryDocument,
@@ -87,6 +90,79 @@ export function makeDocumentDetail(overrides: Partial<DocumentDetail> = {}): Doc
     can_edit: false,
     can_delete: false,
     downloadable: true,
+    ...overrides,
+  };
+}
+
+// Chat fixtures: fictional Northwind policies (the one corpus allowed invented content).
+
+export const HOTEL_EXCERPT =
+  "Employees book accommodation through the travel portal. Hotel costs are reimbursed up to " +
+  "150 EUR per night. Breakfast is included where the hotel offers it.";
+
+export function makeNorthwindSource(id: number, overrides: Partial<Source> = {}): Source {
+  return {
+    doc_id: `nw-${id}`,
+    title: id === 1 ? "Expense policy" : `Northwind policy ${id}`,
+    collection_id: "northwind",
+    doc_type: "policy",
+    doc_date: "2026-03-01",
+    metadata: {},
+    section_path: ["Travel", "Accommodation"],
+    page: null,
+    excerpt: id === 1 ? HOTEL_EXCERPT : `Northwind passage ${id}.`,
+    chunk_id: `nw-${id}:0`,
+    retrieval: { dense_rank: id, sparse_rank: id, rrf_score: 0.03, rerank_rank: id },
+    id,
+    highlights: [],
+    ...overrides,
+  };
+}
+
+/** The same passage without its citation number. */
+export function asPassage(source: Source): Passage {
+  const passage: Partial<Source> = { ...source };
+  delete passage.id;
+  delete passage.highlights;
+  return passage as Passage;
+}
+
+export function makeAnswerEvent(overrides: Partial<AnswerEvent> = {}): AnswerEvent {
+  const sources = [makeNorthwindSource(1), makeNorthwindSource(2)];
+  return {
+    message_id: 2,
+    answer: "A hotel night is reimbursed up to 150 EUR [1]. Bookings above it need approval [2].",
+    insufficient_evidence: false,
+    refusal: null,
+    sources,
+    retrieved: sources.map(asPassage),
+    timings_ms: { retrieval: 40, generation: 900, first_token: 300 },
+    model: "fake-small",
+    prompt_version: "answer-5",
+    cached: false,
+    rewrite: null,
+    ...overrides,
+  };
+}
+
+export function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: "c-1",
+    title: "Hotel limits on business trips",
+    created_at: "2026-03-02T09:30:00Z",
+    ...overrides,
+  };
+}
+
+export function makeMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    id: 1,
+    role: "user",
+    content: "How much can I spend on a hotel night?",
+    rewrite: null,
+    sources: null,
+    refusal: null,
+    created_at: "2026-03-02T09:30:00Z",
     ...overrides,
   };
 }

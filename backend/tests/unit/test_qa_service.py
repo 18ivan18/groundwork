@@ -11,10 +11,10 @@ from groundwork.domain.models import (
     ScoredPassage,
     SearchFilters,
 )
-from groundwork.llm.base import Completion, LLMError, TextBlock, Usage
-from groundwork.llm.fake import FakeLLM, as_task
+from groundwork.llm.base import Completion, LLMError, TextBlock, TextDelta, Usage
+from groundwork.llm.fake import FakeLLM, StreamTurn, as_task
 from groundwork.prompts.loader import load_prompt
-from groundwork.qa.service import Answer, QAService
+from groundwork.qa.service import Answer, AnswerStep, Finished, QAService, Retrieval, Token
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchResult
 from groundwork.retrieval.memory_store import MemoryStore, memory_index
@@ -282,3 +282,75 @@ async def test_a_gate_refusal_records_the_prompt_version_but_no_model() -> None:
     answer = await make_service([passage(1, 0.1)]).ask("?", access=UNRESTRICTED)
 
     assert (answer.refusal, answer.model, answer.prompt_version) == ("gate", "", PROMPT.label)
+
+
+# Streaming (#67): the same retrieval, gate and citation check as `ask`, with the tokens between.
+
+
+async def collect_stream(service: QAService, question: str = "Q?") -> list[AnswerStep]:
+    return [event async for event in service.stream(question, access=UNRESTRICTED)]
+
+
+async def test_stream_yields_retrieval_then_tokens_then_the_checked_answer() -> None:
+    passages = [passage(1), passage(2), passage(3)]
+    llm = FakeLLM([reply("Passage two says so [2].", 10, 5)])
+
+    events = await collect_stream(service_with(StubRetriever(passages), llm))
+
+    retrieval, *tokens, finished = events
+    assert isinstance(retrieval, Retrieval)
+    assert retrieval.passed_gate and len(retrieval.passages) == 3
+    assert len(tokens) == 2
+    # The preview is the raw reply; the answer is checked and renumbered as `ask` does.
+    assert "".join(t.text for t in tokens if isinstance(t, Token)) == "Passage two says so [2]."
+    assert isinstance(finished, Finished)
+    answer = finished.answer
+    assert answer.text == "Passage two says so [1]."
+    assert [s.passage.chunk.chunk_id for s in answer.sources] == ["doc:2"]
+    assert (answer.input_tokens, answer.output_tokens, answer.model) == (10, 5, "fake")
+    assert answer.first_token_ms is not None and answer.first_token_ms >= 0
+
+
+async def test_stream_gate_yields_no_tokens_and_calls_no_llm() -> None:
+    llm = FakeLLM([])
+
+    events = await collect_stream(service_with(StubRetriever([passage(1, 0.1)]), llm))
+
+    retrieval, finished = events
+    assert isinstance(retrieval, Retrieval) and not retrieval.passed_gate
+    assert isinstance(finished, Finished)
+    assert_no_answer(finished.answer, 1, "gate")
+    assert finished.answer.first_token_ms is None
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize(
+    ("text", "refusal"), [("INSUFFICIENT_EVIDENCE", "model"), ("No citation here.", "no_citations")]
+)
+async def test_stream_refuses_as_ask_does(text: str, refusal: str) -> None:
+    events = await collect_stream(make_service([passage(1)], text))
+
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert_no_answer(finished.answer, 1, refusal)
+
+
+async def test_stream_raises_a_failure_after_the_tokens_it_sent() -> None:
+    llm = FakeLLM([StreamTurn((TextDelta("Half an"),), error=LLMError("gone"))])
+    service = service_with(StubRetriever([passage(1)]), llm)
+    seen: list[AnswerStep] = []
+
+    with pytest.raises(LLMError):
+        async for event in service.stream("Q?", access=UNRESTRICTED):
+            seen.append(event)
+
+    assert [type(e) for e in seen] == [Retrieval, Token]
+
+
+async def test_stream_searches_with_the_question_it_is_given() -> None:
+    retriever = StubRetriever([passage(1)])
+    service = service_with(retriever, FakeLLM(["Yes [1]."]))
+
+    await collect_stream(service, "Standalone question?")
+
+    assert retriever.calls[0][0] == "Standalone question?"
