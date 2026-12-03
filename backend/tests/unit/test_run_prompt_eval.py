@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from run_prompt_eval import Case, check, load_suite, report, score, sentences
 
+from groundwork.llm.base import LLMError
+
 CASE = Case(
     id="c",
     category="dates",
@@ -78,11 +80,26 @@ def test_the_report_counts_passes_per_version(tmp_path: Path) -> None:
 
     text = report("run", header, score([CASE], records), [CASE])
 
-    assert "| dates | 0/1 | 1/2 |" in text
-    assert "call failed x1" in text
+    assert "| dates | 0/1 | 1/1 |" in text
+    assert "| *calls failed, not counted* | 0 | 1 |" in text
 
 
 def test_unicode_spaces_and_hyphens_match_plain_patterns() -> None:
     case = Case(id="s", category="cites", question="?", passages=("a",), must_match=("5 minutes",))
 
     assert check(case, "Acknowledge within 5\u202fminutes [1].").ok
+
+
+async def test_a_lost_connection_stops_the_run_instead_of_being_scored() -> None:
+    from run_prompt_eval import RUNS_DIR, ask_case
+
+    from groundwork.llm.base import connection_error
+    from groundwork.llm.fake import FakeLLM, as_task
+    from groundwork.prompts.loader import Prompt
+
+    case = load_suite()[0]
+    llm = as_task(FakeLLM([connection_error("groq")]))
+    prompt = Prompt("answer", 9, "test", "Answer.")
+
+    with pytest.raises(LLMError):
+        await ask_case(llm, prompt, case, RUNS_DIR.parent.parent / "data" / "raw", 100)

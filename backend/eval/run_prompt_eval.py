@@ -33,7 +33,7 @@ from groundwork.config import Settings
 from groundwork.container import build_router
 from groundwork.domain.models import Chunk, Document, ScoredPassage
 from groundwork.ingestion.corpora_bundle import corpora_version, ensure_corpora
-from groundwork.llm.base import LLMError, Message, RateLimitError
+from groundwork.llm.base import LLMError, Message
 from groundwork.llm.resilient import ResilientLLM
 from groundwork.prompts.loader import Prompt, load_prompt
 from groundwork.qa.citations import validate
@@ -234,9 +234,12 @@ async def ask_case(
         completion = await llm.complete(
             prompt.text, [Message("user", message)], max_tokens=max_tokens
         )
-    except RateLimitError:
-        raise
     except LLMError as error:
+        # A rate limit or a lost connection that outlasted the retries says nothing about the
+        # prompt: stop, so the run resumes later. Anything else is recorded.
+        if error.transient:
+            raise
+
         return {**record, "error": str(error)}
     usage = completion.usage
     return {
@@ -296,7 +299,7 @@ async def ask(settings: Settings, args: argparse.Namespace, cases: list[Case]) -
                 await asyncio.sleep(pacer.wait())
                 try:
                     record = await ask_case(llm, prompt, case, raw_dir, settings.llm_max_tokens)
-                except RateLimitError as error:
+                except LLMError as error:
                     print(f"Stopped: {error} Run the same command later to resume.")
                     return 2
                 tokens = (record.get("input_tokens") or 0) + (record.get("output_tokens") or 0)
@@ -336,10 +339,11 @@ def score(cases: Sequence[Case], records: Sequence[Record]) -> list[Scored]:
 
 
 def _rate(items: Sequence[Scored]) -> str:
-    if not items:
+    """Passing replies of those that came back: a failed call says nothing about the prompt."""
+    replies = [s.checked for s in items if s.checked is not None]
+    if not replies:
         return "—"
-    passed = sum(1 for s in items if s.checked is not None and s.checked.ok)
-    return f"{passed}/{len(items)}"
+    return f"{sum(1 for c in replies if c.ok)}/{len(replies)}"
 
 
 def report(name: str, header: Record, scored: Sequence[Scored], cases: Sequence[Case]) -> str:
@@ -364,6 +368,11 @@ def report(name: str, header: Record, scored: Sequence[Scored], cases: Sequence[
         ]
         label = "**all**" if category == "all" else category
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    failed_calls = [
+        sum(1 for s in scored if s.version == v and s.checked is None) for v in versions
+    ]
+    if any(failed_calls):
+        lines.append("| *calls failed, not counted* | " + " | ".join(map(str, failed_calls)) + " |")
 
     lines += ["", "## Failed checks", ""]
     for version in versions:
