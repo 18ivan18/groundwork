@@ -9,7 +9,8 @@ import { GroupChip } from "./GroupChip";
 
 const INPUT =
   "h-9 w-full rounded-lg border border-input bg-card px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-invalid:border-destructive disabled:opacity-60";
-const FIELD = "flex min-w-0 flex-1 flex-col gap-1.5 text-[13px] font-medium";
+// No flex-1 here: in the drawer's column it would stretch a field to fill the height.
+const FIELD = "flex min-w-0 flex-col gap-1.5 text-[13px] font-medium";
 const ERROR = "text-[13px] font-normal text-error-fg";
 
 interface TextFieldProps {
@@ -19,12 +20,14 @@ interface TextFieldProps {
   error?: string;
   type?: "text" | "date";
   disabled?: boolean;
+  /** Share a row's width with the fields beside it. */
+  grow?: boolean;
 }
 
-function TextField({ label, value, onChange, error, type = "text", disabled }: TextFieldProps) {
+function TextField({ label, value, onChange, error, type = "text", disabled, grow }: TextFieldProps) {
   const id = useId();
   return (
-    <div className={FIELD}>
+    <div className={grow ? `${FIELD} flex-1` : FIELD}>
       <label htmlFor={id}>{label}</label>
       <input
         id={id}
@@ -67,6 +70,7 @@ export function EditableFields({ values, errors, onChange, editor, disabled }: E
       <div className="flex flex-wrap gap-3">
         <TextField
           label="Type"
+          grow
           value={values.docType}
           error={errors.docType}
           disabled={disabled}
@@ -74,6 +78,7 @@ export function EditableFields({ values, errors, onChange, editor, disabled }: E
         />
         <TextField
           label="Date"
+          grow
           type="date"
           value={values.docDate}
           error={errors.docDate}
