@@ -39,6 +39,7 @@ class HealthResponse(BaseModel):
                     "embedder": "BAAI/bge-small-en-v1.5",
                     "documents": 3,
                     "chunks": 438,
+                    "active_index": "window-400-header",
                 }
             ]
         }
@@ -47,8 +48,16 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = Field(description="Always `ok`: a failing service does not answer.")
     llm_provider: str = Field(description="The configured LLM adapter.")
     embedder: str = Field(description="The embedding model behind the index.")
-    documents: int = Field(description="Documents in the library.")
-    chunks: int = Field(description="Passages in the index.")
+    documents: int | None = Field(
+        description="Documents in the active index, all users' together. Admins only; null "
+        "for everyone else, whose count would reveal documents they can't see."
+    )
+    chunks: int | None = Field(
+        description="Passages in the active index. Admins only, like `documents`."
+    )
+    active_index: str | None = Field(
+        description="The name of the chunk index this service searches."
+    )
 
 
 class ConfigResponse(BaseModel):
@@ -189,6 +198,7 @@ class DocumentResponse(BaseModel):
                     "owner_id": None,
                     "ingested_at": "2025-11-01T09:30:00Z",
                     "chunks": 193,
+                    "format": "txt",
                 }
             ]
         }
@@ -205,6 +215,50 @@ class DocumentResponse(BaseModel):
     owner_id: str | None = Field(description="Who uploaded it; none for the demo corpora.")
     ingested_at: datetime = Field(description="When it was indexed.")
     chunks: int = Field(description="Passages indexed from this document.")
+    format: str = Field(
+        description="The file's format: its suffix, lowercase and without the dot, such as `md`, "
+        "`html` (also for `.htm`), `txt` or `pdf`. Empty when the file name has none."
+    )
+
+
+class LibraryFacetsResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "collections": ["northwind", "sec-10k", "uploads"],
+                    "doc_types": ["10-K", "notes", "policy"],
+                    "formats": ["html", "md", "txt"],
+                    "access_groups": ["everyone", "private:alice"],
+                    "owners": ["alice"],
+                }
+            ]
+        }
+    )
+
+    collections: list[str] = Field(description="Collections of the documents the user may read.")
+    doc_types: list[str] = Field(description="Their document types.")
+    formats: list[str] = Field(description="Their formats, as `format` in the document list.")
+    access_groups: list[str] = Field(description="The groups they are shared with.")
+    owners: list[str] = Field(description="The users who uploaded them; corpora have no owner.")
+
+
+class CollectionResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"id": "sec-10k", "name": "sec-10k", "description": None, "protected": True}
+            ]
+        }
+    )
+
+    id: str = Field(description="The value for the `collection` filter and upload field.")
+    name: str = Field(description="The name to show for the collection.")
+    description: str | None = Field(description="What the collection holds, if described.")
+    protected: bool = Field(
+        description="Whether it holds corpus documents, which change only through the corpora: "
+        "nobody edits or deletes them in the library."
+    )
 
 
 class UploadResponse(BaseModel):

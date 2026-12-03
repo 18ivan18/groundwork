@@ -60,6 +60,104 @@ def test_mine_lists_only_the_users_uploads(harness: Harness) -> None:
     assert titles(harness, "alice") == ["alice.txt", "hana.txt"]
 
 
+def test_the_list_filters_by_access_group(harness: Harness) -> None:
+    upload(harness, "hana", "shared.txt", access_groups="everyone")
+    upload(harness, "hana", "hr.txt", access_groups="hr")
+    upload(harness, "hana", "private.txt")
+
+    assert titles(harness, "hana", access_group="hr") == ["hr.txt"]
+    assert titles(harness, "hana", access_group=["hr", "everyone"]) == ["hr.txt", "shared.txt"]
+    # A filter never reaches past the ACL.
+    assert titles(harness, "alice", access_group="hr") == []
+
+
+def test_the_list_filters_by_owner(harness: Harness) -> None:
+    upload(harness, "alice", "alice.txt", access_groups="everyone")
+    upload(harness, "hana", "hana.txt", access_groups="everyone")
+
+    assert titles(harness, "alice", owner="hana") == ["hana.txt"]
+    assert titles(harness, "alice", owner="alice", mine=True) == ["alice.txt"]
+    assert titles(harness, "alice", owner="hana", mine=True) == []
+
+
+def test_the_list_filters_by_date_and_undated_documents_never_match(harness: Harness) -> None:
+    upload(harness, name="old.txt", doc_date="2024-03-01")
+    upload(harness, name="new.txt", doc_date="2025-03-01")
+    upload(harness, name="undated.txt")
+
+    assert titles(harness, "alice", date_from="2025-01-01") == ["new.txt"]
+    assert titles(harness, "alice", date_to="2025-01-01") == ["old.txt"]
+    assert titles(harness, "alice", date_from="2024-01-01", date_to="2025-12-31") == [
+        "new.txt",
+        "old.txt",
+    ]
+    assert titles(harness, "alice", sort="-doc_date") == ["new.txt", "old.txt", "undated.txt"]
+
+
+def test_the_list_gives_and_filters_by_format(harness: Harness) -> None:
+    upload(harness, name="notes.md")
+    upload(harness, name="page.htm")
+    upload(harness, name="plain.TXT")
+
+    listed = as_user(harness.app).get("/api/documents").json()
+
+    assert {d["title"]: d["format"] for d in listed} == {
+        "notes.md": "md",
+        "page.htm": "html",
+        "plain.TXT": "txt",
+    }
+    assert titles(harness, "alice", format="html") == ["page.htm"]
+    assert titles(harness, "alice", format=["md", "txt"]) == ["notes.md", "plain.TXT"]
+
+
+def test_the_facets_name_only_what_the_user_may_read(harness: Harness) -> None:
+    upload(harness, "alice", "alice.md", collection="ops", doc_type="runbook")
+    upload(harness, "hana", "pay.htm", collection="hr-files", doc_type="policy", access_groups="hr")
+    upload(
+        harness,
+        "admin",
+        "budget.txt",
+        collection="money",
+        doc_type="budget",
+        access_groups="finance",
+    )
+
+    alice = as_user(harness.app, "alice").get("/api/library/facets")
+    admin = as_user(harness.app, "admin").get("/api/library/facets").json()
+
+    assert alice.status_code == 200
+    assert alice.json() == {
+        "collections": ["ops"],
+        "doc_types": ["runbook"],
+        "formats": ["md"],
+        "access_groups": ["private:alice"],
+        "owners": ["alice"],
+    }
+    assert admin == {
+        "collections": ["hr-files", "money", "ops"],
+        "doc_types": ["budget", "policy", "runbook"],
+        "formats": ["html", "md", "txt"],
+        "access_groups": ["finance", "hr", "private:alice"],
+        "owners": ["admin", "alice", "hana"],
+    }
+
+
+def test_collections_are_listed_to_every_user_and_the_corpora_protected(
+    harness: Harness,
+) -> None:
+    corpus_document(harness)
+    upload(harness, "hana", "hr.txt", collection="hr-files", access_groups="hr")
+
+    response = as_user(harness.app, "alice").get("/api/collections")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": "hr-files", "name": "hr-files", "description": None, "protected": False},
+        {"id": "northwind", "name": "northwind", "description": None, "protected": True},
+    ]
+    assert as_user(harness.app, "nobody").get("/api/collections").status_code == 401
+
+
 def test_the_detail_shows_indexes_jobs_and_rights(harness: Harness) -> None:
     doc_id = upload(harness)
 
@@ -289,3 +387,21 @@ def test_a_group_change_reaches_every_api_worker(harness: Harness, tmp_path: Pat
     as_user(harness.app, "hana").patch(f"/api/documents/{doc_id}", json={"access_groups": ["hr"]})
 
     assert found(harness.retriever) and found(other_worker)
+
+
+# --- M3b: an edit keeps the groups the editor isn't in ---
+
+
+def test_an_edit_may_keep_groups_the_editor_is_not_in(harness: Harness) -> None:
+    """The drawer offers only the editor's own groups and sends the others back unchanged."""
+    doc_id = upload(harness, "hana")
+
+    kept = as_user(harness.app, "admin").patch(
+        f"/api/documents/{doc_id}", json={"access_groups": ["private:hana", "everyone"]}
+    )
+    added = as_user(harness.app, "admin").patch(
+        f"/api/documents/{doc_id}", json={"access_groups": ["private:alice"]}
+    )
+
+    assert (kept.status_code, kept.json()["access_groups"]) == (200, ["everyone", "private:hana"])
+    assert added.status_code == 403

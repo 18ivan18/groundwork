@@ -4,7 +4,7 @@
 that need no database; the contract tests in tests/unit/test_store.py run against both.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, fields
 from typing import Any, Protocol
@@ -12,10 +12,16 @@ from typing import Any, Protocol
 from groundwork.domain.models import (
     Access,
     Chunk,
+    CollectionInfo,
     Document,
     DocumentChanges,
     DocumentMeta,
+    DocumentQuery,
+    DocumentSort,
+    LibraryFacets,
     SearchFilters,
+    document_format,
+    normalized_format,
 )
 from groundwork.retrieval.indexes import IndexInfo, Publication
 
@@ -70,6 +76,71 @@ def matches(document: Document, filters: SearchFilters | None) -> bool:
         if filters.date_to and document.doc_date > filters.date_to:
             return False
     return all(document.metadata.get(key) == value for key, value in filters.metadata.items())
+
+
+def matches_query(document: Document, query: DocumentQuery) -> bool:
+    """Whether a document passes a library query's filters, for stores that filter in Python."""
+    if query.collections and document.collection_id not in query.collections:
+        return False
+    if query.doc_types and document.doc_type not in query.doc_types:
+        return False
+    if query.access_groups and set(query.access_groups).isdisjoint(document.access_groups):
+        return False
+    if query.owner_id is not None and document.owner_id != query.owner_id:
+        return False
+    if query.date_from or query.date_to:
+        if document.doc_date is None:
+            return False
+        if query.date_from and document.doc_date < query.date_from:
+            return False
+        if query.date_to and document.doc_date > query.date_to:
+            return False
+    formats = {normalized_format(value) for value in query.formats}
+    if formats and document_format(document.filename) not in formats:
+        return False
+    text = query.text.casefold()
+    return text in document.title.casefold() or text in document.filename.casefold()
+
+
+def sort_documents(
+    items: Iterable[tuple[Document, int]], sort: DocumentSort
+) -> list[tuple[Document, int]]:
+    """In a library query's order, for stores that sort in Python. Ties go by id, in the same
+    direction; undated documents go last either way round."""
+    field = sort.lstrip("-")
+    descending = sort.startswith("-")
+
+    def key(item: tuple[Document, int]) -> tuple[Any, int]:
+        document = item[0]
+        value: Any
+        if field == "title":
+            value = document.title.casefold()
+        elif field == "ingested_at":
+            value = document.ingested_at
+        else:
+            value = document.doc_date
+        return value, int(document.doc_id)
+
+    listed = list(items)
+    if field != "doc_date":
+        return sorted(listed, key=key, reverse=descending)
+    dated = [item for item in listed if item[0].doc_date is not None]
+    undated = [item for item in listed if item[0].doc_date is None]
+    return sorted(dated, key=key, reverse=descending) + sorted(
+        undated, key=lambda item: int(item[0].doc_id), reverse=descending
+    )
+
+
+def facets_of(documents: Iterable[Document]) -> LibraryFacets:
+    """The filter values these documents have, each sorted."""
+    listed = list(documents)
+    return LibraryFacets(
+        collections=sorted({d.collection_id for d in listed}),
+        doc_types=sorted({d.doc_type for d in listed}),
+        formats=sorted({document_format(d.filename) for d in listed} - {""}),
+        access_groups=sorted({group for d in listed for group in d.access_groups}),
+        owners=sorted({d.owner_id for d in listed if d.owner_id is not None}),
+    )
 
 
 class DuplicateDocumentError(ValueError):
@@ -166,6 +237,21 @@ class ChunkStore(Protocol):
     async def documents(self, *, access: Access) -> list[tuple[Document, int]]:
         """Each document `access` may read with chunks in this index, with its chunk count, by
         title."""
+        ...
+
+    async def library_page(
+        self, query: DocumentQuery, *, access: Access
+    ) -> tuple[list[tuple[Document, int]], int]:
+        """One page of the documents `access` may read with chunks in this index that pass the
+        query, each with its chunk count, and how many pass it in all."""
+        ...
+
+    async def library_facets(self, *, access: Access) -> LibraryFacets:
+        """The filter values of the documents `access` may read with chunks in this index."""
+        ...
+
+    async def collections(self) -> list[CollectionInfo]:
+        """Every collection, by id."""
         ...
 
     async def document(self, doc_id: str, *, access: Access) -> tuple[Document, int] | None:

@@ -17,6 +17,7 @@ from groundwork.api import (
     routes_documents,
     routes_health,
     routes_jobs,
+    routes_library,
     routes_users,
 )
 from groundwork.api.deps import get_user
@@ -150,7 +151,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     unauthenticated: dict[int | str, dict[str, Any]] = {
         401: {"model": ErrorResponse, "description": "No `X-User` header, or an unknown user."}
     }
-    for module in (routes_config, routes_ask, routes_documents, routes_jobs):
+    for module in (routes_config, routes_ask, routes_documents, routes_library, routes_jobs):
         app.include_router(
             module.router, prefix="/api", dependencies=authenticated, responses=unauthenticated
         )

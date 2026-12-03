@@ -20,12 +20,16 @@ from groundwork.domain.models import (
     UNRESTRICTED,
     Access,
     Chunk,
+    CollectionInfo,
     Document,
     DocumentChanges,
     DocumentMeta,
+    DocumentQuery,
+    LibraryFacets,
     SearchFilters,
     chunk_header,
     make_chunk_id,
+    normalized_format,
     parse_chunk_id,
 )
 from groundwork.retrieval import indexes
@@ -97,6 +101,57 @@ def _passage(row: Sequence[Any]) -> tuple[Chunk, Document]:
         char_end=char_end,
     )
     return chunk, document
+
+
+# A document's format, as domain.models.document_format gives it: the file name's suffix after its
+# last dot, lowercase, `htm` as `html`, empty without one.
+_FORMAT_SQL = (
+    "(SELECT CASE s WHEN 'htm' THEN 'html' ELSE coalesce(s, '') END "
+    r"FROM lower(substring(d.filename from '\.([^./]+)$')) AS s)"
+)
+
+_SORT_SQL = {
+    "title": 'lower(d.title) COLLATE "C"',
+    "ingested_at": "d.created_at",
+    "doc_date": "d.doc_date",
+}
+
+
+def _like(text: str) -> str:
+    """An ILIKE pattern for text anywhere, its wildcards taken literally."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _query_sql(query: DocumentQuery) -> tuple[str, list[Any]]:
+    """`AND` clauses on `documents d` for a library query, with their parameters."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if query.collections:
+        clauses.append("d.collection_id = ANY(%s)")
+        params.append(list(query.collections))
+    if query.doc_types:
+        clauses.append("d.doc_type = ANY(%s)")
+        params.append(list(query.doc_types))
+    if query.access_groups:
+        clauses.append("d.access_groups && %s::text[]")
+        params.append(list(query.access_groups))
+    if query.owner_id is not None:
+        clauses.append("d.owner_id = %s")
+        params.append(query.owner_id)
+    if query.date_from:
+        clauses.append("d.doc_date >= %s")
+        params.append(query.date_from)
+    if query.date_to:
+        clauses.append("d.doc_date <= %s")
+        params.append(query.date_to)
+    if query.formats:
+        clauses.append(f"{_FORMAT_SQL} = ANY(%s)")
+        params.append(sorted({normalized_format(value) for value in query.formats}))
+    if query.text:
+        clauses.append("(d.title ILIKE %s OR d.filename ILIKE %s)")
+        params.extend([_like(query.text)] * 2)
+    return "".join(f" AND {clause}" for clause in clauses), params
 
 
 def _filter_sql(
@@ -514,6 +569,77 @@ class PgVectorStore:
             )
             rows = await cursor.fetchall()
         return [(_document(row[:_D]), int(row[_D])) for row in rows]
+
+    def _visible_sql(self, access: Access) -> tuple[str, list[Any]]:
+        """`documents d` limited to those `access` may read with chunks in this index. The ACL
+        runs on the chunks' copy of the groups, as for every other read."""
+        where, params = _filter_sql(None, access)
+        return (
+            f"documents d WHERE EXISTS (SELECT 1 FROM chunks c "
+            f"WHERE c.document_id = d.id AND c.index_id = {self._id}{where})",
+            params,
+        )
+
+    async def library_page(
+        self, query: DocumentQuery, *, access: Access
+    ) -> tuple[list[tuple[Document, int]], int]:
+        visible, visible_params = self._visible_sql(access)
+        where, params = _query_sql(query)
+        field = query.sort.lstrip("-")
+        direction = "DESC" if query.sort.startswith("-") else "ASC"
+        order = f"{_SORT_SQL[field]} {direction} NULLS LAST, d.id {direction}"
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                f"SELECT {_DOCUMENT_COLUMNS}, (SELECT count(*) FROM chunks c "
+                f"WHERE c.document_id = d.id AND c.index_id = {self._id}) "
+                f"FROM {visible}{where} ORDER BY {order} "
+                f"LIMIT {int(query.limit)} OFFSET {int(query.offset)}",
+                [*visible_params, *params],
+            )
+            rows = await cursor.fetchall()
+            cursor = await connection.execute(
+                f"SELECT count(*) FROM {visible}{where}", [*visible_params, *params]
+            )
+            total = await cursor.fetchone()
+        assert total is not None
+        return [(_document(row[:_D]), int(row[_D])) for row in rows], int(total[0])
+
+    async def library_facets(self, *, access: Access) -> LibraryFacets:
+        visible, params = self._visible_sql(access)
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                f"WITH v AS (SELECT d.*, {_FORMAT_SQL} AS format FROM {visible}) SELECT "
+                "array(SELECT DISTINCT collection_id FROM v), "
+                "array(SELECT DISTINCT doc_type FROM v), "
+                "array(SELECT DISTINCT format FROM v WHERE format <> ''), "
+                "array(SELECT DISTINCT g FROM v, unnest(v.access_groups) AS g), "
+                "array(SELECT DISTINCT owner_id FROM v WHERE owner_id IS NOT NULL)",
+                params,
+            )
+            row = await cursor.fetchone()
+        assert row is not None
+        # Sorted here, as Python sorts, whatever the database's collation.
+        collections, doc_types, formats, groups, owners = (sorted(values) for values in row)
+        return LibraryFacets(
+            collections=collections,
+            doc_types=doc_types,
+            formats=formats,
+            access_groups=groups,
+            owners=owners,
+        )
+
+    async def collections(self) -> list[CollectionInfo]:
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                "SELECT k.id, k.name, k.description, EXISTS (SELECT 1 FROM documents d "
+                "WHERE d.collection_id = k.id AND d.manifest_key IS NOT NULL) "
+                "FROM collections k ORDER BY k.id"
+            )
+            rows = await cursor.fetchall()
+        return [
+            CollectionInfo(id=id_, name=name, description=description, protected=protected)
+            for id_, name, description, protected in rows
+        ]
 
     async def document(self, doc_id: str, *, access: Access) -> tuple[Document, int] | None:
         if not doc_id.isdigit():
