@@ -90,16 +90,22 @@ def test_unicode_spaces_and_hyphens_match_plain_patterns() -> None:
     assert check(case, "Acknowledge within 5\u202fminutes [1].").ok
 
 
-async def test_a_lost_connection_stops_the_run_instead_of_being_scored() -> None:
-    from run_prompt_eval import RUNS_DIR, ask_case
+async def test_a_lost_connection_stops_the_run_instead_of_being_scored(tmp_path: Path) -> None:
+    import json
+
+    from run_prompt_eval import ask_case
 
     from groundwork.llm.base import connection_error
     from groundwork.llm.fake import FakeLLM, as_task
     from groundwork.prompts.loader import Prompt
 
-    case = load_suite()[0]
+    # A one-document corpus: the real one is downloaded, and CI doesn't have it.
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "note.md").write_text("# Note\n\nThe answer is 42.\n")
+    document = {"key": "note", "filename": "note.md", "title": "Note", "doc_type": "md"}
+    (tmp_path / "docs" / "manifest.json").write_text(json.dumps({"documents": [document]}))
+    case = Case(id="c", category="cites", question="?", passages=("docs/note",))
     llm = as_task(FakeLLM([connection_error("groq")]))
-    prompt = Prompt("answer", 9, "test", "Answer.")
 
     with pytest.raises(LLMError):
-        await ask_case(llm, prompt, case, RUNS_DIR.parent.parent / "data" / "raw", 100)
+        await ask_case(llm, Prompt("answer", 9, "test", "Answer."), case, tmp_path, 100)
