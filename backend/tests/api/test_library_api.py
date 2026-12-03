@@ -387,3 +387,21 @@ def test_a_group_change_reaches_every_api_worker(harness: Harness, tmp_path: Pat
     as_user(harness.app, "hana").patch(f"/api/documents/{doc_id}", json={"access_groups": ["hr"]})
 
     assert found(harness.retriever) and found(other_worker)
+
+
+# --- M3b: an edit keeps the groups the editor isn't in ---
+
+
+def test_an_edit_may_keep_groups_the_editor_is_not_in(harness: Harness) -> None:
+    """The drawer offers only the editor's own groups and sends the others back unchanged."""
+    doc_id = upload(harness, "hana")
+
+    kept = as_user(harness.app, "admin").patch(
+        f"/api/documents/{doc_id}", json={"access_groups": ["private:hana", "everyone"]}
+    )
+    added = as_user(harness.app, "admin").patch(
+        f"/api/documents/{doc_id}", json={"access_groups": ["private:alice"]}
+    )
+
+    assert (kept.status_code, kept.json()["access_groups"]) == (200, ["everyone", "private:hana"])
+    assert added.status_code == 403

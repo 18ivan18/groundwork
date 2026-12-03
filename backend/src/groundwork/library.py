@@ -144,7 +144,12 @@ class LibraryService:
         if await self._store.is_corpus_document(doc_id):
             raise CorpusDocumentError(document.title)
         if changes.access_groups is not None:
-            changes = replace(changes, access_groups=upload_groups(user, changes.access_groups))
+            changes = replace(
+                changes,
+                access_groups=upload_groups(
+                    user, changes.access_groups, kept=document.access_groups
+                ),
+            )
         updated = await self._store.update_document(doc_id, changes)
         await self._store.publish_all()
         return updated
