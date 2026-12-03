@@ -50,6 +50,8 @@ def test_openapi_lists_the_routes_and_the_502(app: FastAPI) -> None:
         "/api/health",
         "/api/config",
         "/api/ask",
+        "/api/conversations",
+        "/api/conversations/{conversation_id}/messages",
         "/api/documents",
         "/api/documents/{doc_id}",
         "/api/documents/{doc_id}/file",
@@ -64,6 +66,12 @@ def test_openapi_lists_the_routes_and_the_502(app: FastAPI) -> None:
         "/api/me",
     }
     assert "502" in schema["paths"]["/api/ask"]["post"]["responses"]
+
+
+def test_conversations_without_a_database_are_unavailable(app: FastAPI) -> None:
+    response = TestClient(app, headers={"X-User": "alice"}).get("/api/conversations")
+
+    assert response.status_code == 503
 
 
 def test_every_route_is_documented(app: FastAPI) -> None:

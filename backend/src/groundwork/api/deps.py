@@ -10,6 +10,7 @@ from groundwork.container import Container
 from groundwork.domain.users import User
 from groundwork.ingestion.uploads import UploadService
 from groundwork.library import LibraryService
+from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.service import QAService
 
 
@@ -47,6 +48,13 @@ def get_upload_service(request: Request) -> UploadService:
     return cast(UploadService, request.app.state.upload_service)
 
 
+def get_conversations(request: Request) -> ConversationStore:
+    conversations = get_container(request).conversations
+    if conversations is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Conversations are not available.")
+    return conversations
+
+
 def get_library(request: Request) -> LibraryService:
     container = get_container(request)
     return LibraryService(container.store, container.jobs, data_dir=container.settings.data_dir)
@@ -56,6 +64,7 @@ CurrentUser = Annotated[User, Depends(get_user)]
 OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 LibraryDep = Annotated[LibraryService, Depends(get_library)]
 ContainerDep = Annotated[Container, Depends(get_container)]
+ConversationsDep = Annotated[ConversationStore, Depends(get_conversations)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 QAServiceDep = Annotated[QAService, Depends(get_qa_service)]
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
