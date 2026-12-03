@@ -40,7 +40,7 @@ class RateLimitError(LLMError):
     """The provider refused for its rate limit or quota. Callers that run batches stop on this."""
 
 
-class BudgetExceeded(LLMError):  # noqa: N818: the handoff's name for it
+class BudgetExceeded(LLMError):
     """A request has used up its token budget. Never retried and never sent to another provider."""
 
 

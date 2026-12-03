@@ -11,14 +11,19 @@ from conftest import empty_database
 from psycopg.errors import DataException
 
 from groundwork.db.pool import Pool, open_pool
+from groundwork.db.users import sync_users
 from groundwork.domain.models import (
     UNRESTRICTED,
     Access,
     Chunk,
+    CollectionInfo,
     DocumentChanges,
     DocumentMeta,
+    DocumentQuery,
+    LibraryFacets,
     SearchFilters,
 )
+from groundwork.domain.users import User
 from groundwork.retrieval.indexes import IndexSpec, ensure_index, hnsw_index_name
 from groundwork.retrieval.memory_store import MemoryData, MemoryStore, memory_index
 from groundwork.retrieval.pgvector_store import PgVectorStore
@@ -217,6 +222,132 @@ async def test_count_document_chunks(store: ChunkStore) -> None:
 
     assert await store.count_document_chunks(document.doc_id) == 2
     assert await store.count_document_chunks("12345") == 0
+
+
+async def library(store: ChunkStore) -> dict[str, str]:
+    """Documents that differ in every field the library filters on. Ids by title."""
+    if isinstance(store, PgVectorStore):
+        # Uploads reference their owner.
+        owners = {name: User(name, name, frozenset({"everyone"})) for name in ("alice", "filip")}
+        await sync_users(store.pool, owners)
+    stored = [
+        replace(meta("Leave policy", collection="northwind", doc_type="policy"), filename="a.md"),
+        replace(
+            meta("Pay bands", collection="northwind", doc_type="policy", groups=("hr",)),
+            filename="b.HTM",
+        ),
+        replace(
+            meta("q4_plan", doc_date=date(2025, 6, 1), groups=("finance",), owner="filip"),
+            filename="c.pdf",
+        ),
+        replace(meta("alpha 100%", doc_date=None, owner="alice"), filename="d.html"),
+        replace(meta("Notes", doc_date=date(2023, 1, 1), owner="alice"), filename="README"),
+    ]
+    ids = {}
+    for number, item in enumerate(stored):
+        document = await store.add(item, f"h{number}", chunks("a"), [vector(1)])
+        ids[item.title] = document.doc_id
+    return ids
+
+
+async def page_titles(
+    store: ChunkStore, access: Access = UNRESTRICTED, **query: object
+) -> list[str]:
+    page, _ = await store.library_page(DocumentQuery(**query), access=access)  # type: ignore[arg-type]
+    return [document.title for document, _ in page]
+
+
+async def test_the_library_page_filters_in_every_field(store: ChunkStore) -> None:
+    await library(store)
+
+    assert await page_titles(store, collections=("northwind",)) == ["Leave policy", "Pay bands"]
+    assert await page_titles(store, doc_types=("10-K",)) == ["alpha 100%", "Notes", "q4_plan"]
+    assert await page_titles(store, access_groups=("hr", "finance")) == ["Pay bands", "q4_plan"]
+    assert await page_titles(store, owner_id="alice") == ["alpha 100%", "Notes"]
+    assert await page_titles(store, formats=("html",)) == ["alpha 100%", "Pay bands"]
+    assert await page_titles(store, formats=("PDF", "md")) == ["Leave policy", "q4_plan"]
+    # Undated documents never match a date range.
+    assert await page_titles(store, date_from=date(2024, 1, 1)) == [
+        "Leave policy",
+        "Pay bands",
+        "q4_plan",
+    ]
+    assert await page_titles(store, date_to=date(2024, 1, 1)) == ["Notes"]
+    assert await page_titles(store, text="100%") == ["alpha 100%"]
+    assert await page_titles(store, text="_") == ["q4_plan"]
+    assert await page_titles(store, text="readme") == ["Notes"]
+
+
+async def test_the_library_page_applies_the_acl_and_counts_before_paging(
+    store: ChunkStore,
+) -> None:
+    await library(store)
+    everyone = Access.of({"everyone"})
+
+    page, total = await store.library_page(
+        DocumentQuery(sort="-title", offset=1, limit=2), access=everyone
+    )
+
+    assert [document.title for document, _ in page] == ["Leave policy", "alpha 100%"]
+    assert [count for _, count in page] == [1, 1]
+    assert total == 3
+    assert await page_titles(store, everyone, access_groups=("hr",)) == []
+
+
+async def test_the_library_page_sorts_undated_documents_last_either_way(
+    store: ChunkStore,
+) -> None:
+    await library(store)
+
+    assert await page_titles(store, sort="doc_date") == [
+        "Notes",
+        "Leave policy",
+        "Pay bands",
+        "q4_plan",
+        "alpha 100%",
+    ]
+    assert await page_titles(store, sort="-doc_date") == [
+        "q4_plan",
+        "Pay bands",
+        "Leave policy",
+        "Notes",
+        "alpha 100%",
+    ]
+
+
+async def test_the_facets_come_only_from_what_access_may_read(store: ChunkStore) -> None:
+    await library(store)
+
+    assert await store.library_facets(access=Access.of({"everyone"})) == LibraryFacets(
+        collections=["filings", "northwind"],
+        doc_types=["10-K", "policy"],
+        formats=["html", "md"],
+        access_groups=["everyone"],
+        owners=["alice"],
+    )
+    assert await store.library_facets(access=UNRESTRICTED) == LibraryFacets(
+        collections=["filings", "northwind"],
+        doc_types=["10-K", "policy"],
+        formats=["html", "md", "pdf"],
+        access_groups=["everyone", "finance", "hr"],
+        owners=["alice", "filip"],
+    )
+
+
+async def test_collections_are_listed_and_those_of_the_corpora_protected(
+    store: ChunkStore,
+) -> None:
+    await store.add(
+        meta("upload", collection="uploads", groups=("hr",)), "h1", chunks("a"), [vector(1)]
+    )
+    await store.add_corpus_document(
+        meta("handbook", collection="northwind"), "h2", chunks("a"), [vector(1)], manifest_key="k"
+    )
+
+    assert await store.collections() == [
+        CollectionInfo(id="northwind", name="northwind", description=None, protected=True),
+        CollectionInfo(id="uploads", name="uploads", description=None, protected=False),
+    ]
 
 
 async def test_one_document_is_found_only_by_who_may_read_it(store: ChunkStore) -> None:

@@ -23,12 +23,16 @@ class ForbiddenGroupsError(ValueError):
     """The uploader asked to share with a group they are not in."""
 
 
-def upload_groups(user: User, requested: Sequence[str]) -> tuple[str, ...]:
+def upload_groups(
+    user: User, requested: Sequence[str], *, kept: Sequence[str] = ()
+) -> tuple[str, ...]:
     """The groups an upload is shared with: the uploader's choice from their own groups, or only
-    themselves when they choose none."""
+    themselves when they choose none. An edit may also keep groups the document already has
+    (`kept`) that the editor isn't in: offering only one's own groups must not make a document
+    another member shared impossible to edit."""
     if not requested:
         return (private_group(user.user_id),)
-    foreign = sorted(set(requested) - user.groups)
+    foreign = sorted(set(requested) - user.groups - set(kept))
     if foreign:
         raise ForbiddenGroupsError(
             f"You can share only with your own groups, not {', '.join(foreign)}."

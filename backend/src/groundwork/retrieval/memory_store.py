@@ -14,9 +14,12 @@ from groundwork.domain.models import (
     UNRESTRICTED,
     Access,
     Chunk,
+    CollectionInfo,
     Document,
     DocumentChanges,
     DocumentMeta,
+    DocumentQuery,
+    LibraryFacets,
     SearchFilters,
     make_chunk_id,
 )
@@ -25,8 +28,11 @@ from groundwork.retrieval.store import (
     CorpusDocument,
     DenseHit,
     DuplicateDocumentError,
+    facets_of,
     matches,
+    matches_query,
     normalized_groups,
+    sort_documents,
 )
 
 
@@ -62,6 +68,9 @@ class MemoryData:
     token: str = field(default_factory=lambda: str(uuid.uuid4()))
     unpublished: bool = False
     sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Every collection a document was stored in: as in the database, deleting its documents
+    # leaves a collection.
+    collections: set[str] = field(default_factory=set)
 
 
 class MemoryStore:
@@ -167,6 +176,7 @@ class MemoryStore:
                 ingested_at=datetime.now(UTC),
             )
             self._data.documents[document.doc_id] = _Stored(document, content_hash, manifest_key)
+            self._data.collections.add(document.collection_id)
         self._data.chunks[document.doc_id] = [
             (
                 replace(chunk, chunk_id=make_chunk_id(document.doc_id, i), doc_id=document.doc_id),
@@ -258,6 +268,29 @@ class MemoryStore:
             ),
             key=lambda item: (item[0].title, int(item[0].doc_id)),
         )
+
+    async def library_page(
+        self, query: DocumentQuery, *, access: Access
+    ) -> tuple[list[tuple[Document, int]], int]:
+        matching = [
+            item for item in await self.documents(access=access) if matches_query(item[0], query)
+        ]
+        ordered = sort_documents(matching, query.sort)
+        return ordered[query.offset : query.offset + query.limit], len(matching)
+
+    async def library_facets(self, *, access: Access) -> LibraryFacets:
+        return facets_of(document for document, _ in await self.documents(access=access))
+
+    async def collections(self) -> list[CollectionInfo]:
+        protected = {
+            stored.document.collection_id
+            for stored in self._data.documents.values()
+            if stored.manifest_key is not None
+        }
+        return [
+            CollectionInfo(id=name, name=name, description=None, protected=name in protected)
+            for name in sorted(self._data.collections)
+        ]
 
     async def document(self, doc_id: str, *, access: Access) -> tuple[Document, int] | None:
         stored = self._data.documents.get(doc_id)

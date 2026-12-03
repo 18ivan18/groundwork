@@ -54,6 +54,8 @@ def test_openapi_lists_the_routes_and_the_502(app: FastAPI) -> None:
         "/api/documents/{doc_id}",
         "/api/documents/{doc_id}/file",
         "/api/documents/delete",
+        "/api/library/facets",
+        "/api/collections",
         "/api/jobs",
         "/api/jobs/{job_id}",
         "/api/jobs/{job_id}/retry",

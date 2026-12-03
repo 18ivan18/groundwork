@@ -1,9 +1,11 @@
 """Core domain types, independent of the API and storage layers."""
 
 import hashlib
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Literal
 
 # Every user is in this group, so its documents are readable by all.
 EVERYONE = "everyone"
@@ -38,6 +40,71 @@ class Document(DocumentMeta):
 
     doc_id: str
     ingested_at: datetime
+
+
+# A file's suffix after its last dot, lowercase. pgvector_store.py computes the same in SQL.
+_SUFFIX = re.compile(r"\.([^./]+)$")
+# Suffixes that name the same format as another.
+_FORMAT_ALIASES = {"htm": "html"}
+
+
+def normalized_format(value: str) -> str:
+    """A format as the library names it: lowercase, without a dot, `htm` as `html`."""
+    value = value.strip().lower().lstrip(".")
+    return _FORMAT_ALIASES.get(value, value)
+
+
+def document_format(filename: str) -> str:
+    """The file's format from its name, such as `md` or `html`; empty without a suffix."""
+    found = _SUFFIX.search(filename)
+    return normalized_format(found.group(1)) if found else ""
+
+
+DocumentSort = Literal["title", "-title", "ingested_at", "-ingested_at", "doc_date", "-doc_date"]
+
+
+@dataclass(frozen=True)
+class DocumentQuery:
+    """One page of the library. An empty tuple or None places no limit on that field."""
+
+    collections: tuple[str, ...] = ()
+    doc_types: tuple[str, ...] = ()
+    # Documents shared with any of these groups.
+    access_groups: tuple[str, ...] = ()
+    # Documents this user uploaded.
+    owner_id: str | None = None
+    # Inclusive. A document without a date never matches a date range.
+    date_from: date | None = None
+    date_to: date | None = None
+    # As `document_format` gives them.
+    formats: tuple[str, ...] = ()
+    # Case-insensitive, anywhere in the title or file name.
+    text: str = ""
+    # Undated documents sort last either way round; ties go by id.
+    sort: DocumentSort = "title"
+    offset: int = 0
+    limit: int = 500
+
+
+@dataclass(frozen=True)
+class LibraryFacets:
+    """The values the library's filters offer, each sorted, from the documents one user may
+    read only: a value that only other documents have would tell that they exist."""
+
+    collections: list[str]
+    doc_types: list[str]
+    formats: list[str]
+    access_groups: list[str]
+    owners: list[str]
+
+
+@dataclass(frozen=True)
+class CollectionInfo:
+    id: str
+    name: str
+    description: str | None
+    # Holds corpus documents, which change only through the corpora (D30).
+    protected: bool
 
 
 @dataclass(frozen=True)

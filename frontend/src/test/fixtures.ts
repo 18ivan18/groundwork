@@ -1,4 +1,12 @@
-import type { AskResponse, Passage, Source } from "@/api/types";
+import type {
+  AskResponse,
+  DocumentDetail,
+  Job,
+  LibraryDocument,
+  Passage,
+  Source,
+  User,
+} from "@/api/types";
 
 export function makePassage(number: number): Passage {
   return {
@@ -30,3 +38,63 @@ export function makeResponse(overrides: Partial<AskResponse> = {}): AskResponse 
     ...overrides,
   };
 }
+
+// Library fixtures: fictional Northwind documents (the one corpus allowed invented content).
+
+export function makeDocument(overrides: Partial<LibraryDocument> = {}): LibraryDocument {
+  return {
+    doc_id: "doc-1",
+    title: "Expense policy",
+    collection_id: "northwind",
+    doc_type: "policy",
+    doc_date: "2026-03-01",
+    metadata: {},
+    filename: "expense-policy.md",
+    format: "md",
+    access_groups: ["hr"],
+    owner_id: null,
+    ingested_at: "2026-03-02T09:30:00Z",
+    chunks: 14,
+    ...overrides,
+  };
+}
+
+export function makeJob(overrides: Partial<Job> = {}): Job {
+  return {
+    job_id: "job-1",
+    kind: "ingest_document",
+    owner_id: "alice",
+    filename: "notes.md",
+    doc_id: null,
+    status: "queued",
+    progress: 0,
+    attempts: 0,
+    max_attempts: 3,
+    error: null,
+    chunks: null,
+    cancel_requested: false,
+    created_at: "2026-03-02T09:30:00Z",
+    updated_at: "2026-03-02T09:30:00Z",
+    ...overrides,
+  };
+}
+
+export function makeDocumentDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
+  return {
+    ...makeDocument(),
+    indexes: ["window-400-header"],
+    jobs: [],
+    can_edit: false,
+    can_delete: false,
+    downloadable: true,
+    ...overrides,
+  };
+}
+
+/** The demo users of backend/conf/users.yaml. */
+export const USERS: User[] = [
+  { user_id: "alice", display_name: "Alice", groups: ["everyone"] },
+  { user_id: "hana", display_name: "Hana (HR)", groups: ["everyone", "hr"] },
+  { user_id: "filip", display_name: "Filip (Finance)", groups: ["everyone", "finance"] },
+  { user_id: "admin", display_name: "Admin", groups: ["admin", "everyone", "finance", "hr"] },
+];

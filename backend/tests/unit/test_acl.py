@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from groundwork.api.deps import get_qa_service
 from groundwork.config import Settings
-from groundwork.domain.models import Access, Chunk, DocumentMeta
+from groundwork.domain.models import Access, Chunk, DocumentMeta, DocumentQuery
 from groundwork.domain.users import load_users
 from groundwork.llm.fake import FakeLLM, as_task
 from groundwork.main import create_app
@@ -136,6 +136,28 @@ async def test_the_document_list_shows_what_the_user_may_read(library: Library, 
 
 
 @pytest.mark.parametrize("user", sorted(VISIBLE))
+async def test_the_library_filters_offer_only_what_the_user_may_read(
+    library: Library, user: str
+) -> None:
+    """The facets name the groups of the documents the user may read, and no others: alice
+    never learns that `hr` or `finance` documents exist."""
+    facets = await library.store.library_facets(access=access(user))
+    readable = {group for title in VISIBLE[user] for group in DOCUMENTS[title][0]}
+
+    assert set(facets.access_groups) == readable
+
+
+@pytest.mark.parametrize("user", sorted(VISIBLE))
+async def test_a_library_filter_never_reaches_past_the_acl(library: Library, user: str) -> None:
+    page, total = await library.store.library_page(
+        DocumentQuery(access_groups=("hr", "finance", "private:filip")), access=access(user)
+    )
+
+    assert {document.title for document, _ in page} == VISIBLE[user] - {"handbook"}
+    assert total == len(VISIBLE[user] - {"handbook"})
+
+
+@pytest.mark.parametrize("user", sorted(VISIBLE))
 def test_the_api_answers_from_what_the_user_may_read(
     library: Library, tmp_path: Path, user: str
 ) -> None:
@@ -153,7 +175,11 @@ def test_the_api_answers_from_what_the_user_may_read(
 
     body = client.post("/api/ask", json={"question": QUERY}).json()
     listed = client.get("/api/documents").json()
+    facets = client.get("/api/library/facets").json()
 
     assert {p["title"] for p in body["retrieved"]} == VISIBLE[user]
     assert {s["title"] for s in body["sources"]} <= VISIBLE[user]
     assert {d["title"] for d in listed} == VISIBLE[user]
+    assert set(facets["access_groups"]) == {
+        group for title in VISIBLE[user] for group in DOCUMENTS[title][0]
+    }
