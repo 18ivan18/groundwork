@@ -54,13 +54,19 @@
 <div class="d-body" id="deld">
 <p style="margin:0">This removes the file and its chunks from every index. It can't be undone.</p>
 <ul style="margin:0;padding-left:18px;color:var(--secondary-fg)">
-<li>The running indexing job (62%) is cancelled.</li>
-<li>Answers that cited it keep their text but show the source as deleted.</li>
+<li>If it is still being indexed, its job is cancelled.</li>
 </ul>
-<div class="banner info">1 other selected document, “Expense policy (2024)”, belongs to admin and is left unchanged.</div>
+<div class="banner info">1 other selected document, “Expense policy (2024)”, comes from a corpus and is left unchanged.</div>
 </div>
 <div class="d-foot"><button class="btn focus-ring">Cancel</button><button class="btn danger"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete document</button></div>
 </div>
 <div class="toast" style="display:none">Deleted onboarding-notes.md</div>
+<!-- Behaviour (M3b as built):
+- Focus starts on Cancel; Escape cancels; focus returns to what opened the dialog.
+- The documents the user can't delete (someone else's upload: "belongs to filip"; any corpus document, admins included: "comes from a corpus") are named and left alone; only the others are deleted, so a mixed selection never fails.
+- More than 10 deletable documents: "Type 12 to confirm" before the Delete button enables.
+- One document: DELETE /api/documents/{id}; several: POST /api/documents/delete. Ids the API reports as not found are counted in the toast ("1 other document could not be deleted.") without saying why.
+- The line about answers citing a deleted source returns with M5, when Chat shows it.
+-->
 </body>
 </html>
