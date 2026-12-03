@@ -5,22 +5,28 @@ Three documents share the query's words. The restricted ones score higher, and t
 re-ranker prefers them too, so a leak anywhere would put them at the top.
 """
 
+import json
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import get_args
 
+import httpx
 import pytest
 from conftest import empty_database
 from fastapi.testclient import TestClient
 
-from groundwork.api.deps import get_qa_service
+from groundwork.api.deps import get_qa_service, get_rewriter
 from groundwork.config import Settings
+from groundwork.db.pool import Pool
 from groundwork.domain.models import Access, Chunk, DocumentMeta, DocumentQuery
 from groundwork.domain.users import load_users
 from groundwork.llm.fake import FakeLLM, as_task
 from groundwork.main import create_app
 from groundwork.prompts.loader import load_prompt
+from groundwork.qa.cache import AnswerCache
+from groundwork.qa.conversations import ConversationStore
+from groundwork.qa.rewrite import QueryRewriter
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchMode
@@ -32,6 +38,7 @@ from groundwork.retrieval.store import ChunkStore
 
 USERS = load_users(Path(__file__).parents[2] / "conf" / "users.yaml")
 QUERY = "bonus salary budget for 2026"
+FAKE_DIMENSION = FakeEmbedder().dimension
 
 DOCUMENTS = {
     "handbook": (("everyone",), ["The 2026 handbook mentions a bonus and the salary review."]),
@@ -183,3 +190,52 @@ def test_the_api_answers_from_what_the_user_may_read(
     assert set(facets["access_groups"]) == {
         group for title in VISIBLE[user] for group in DOCUMENTS[title][0]
     }
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("user", sorted(VISIBLE))
+async def test_the_stream_answers_from_what_the_user_may_read(
+    pool: Pool, tmp_path: Path, user: str
+) -> None:
+    """The streamed answer (#67), its passages, its sources and its stored copy, through the
+    rewrite of a follow-up too."""
+    spec = IndexSpec(name="acl", chunker="window", embedder_model="fake", dimension=FAKE_DIMENSION)
+    library = await fill(PgVectorStore(pool, await ensure_index(pool, spec)))
+    app = create_app(Settings(_env_file=None, data_dir=tmp_path), store=library.store)
+    app.state.container = replace(
+        app.state.container, conversations=ConversationStore(pool), answer_cache=AnswerCache(pool)
+    )
+    service = QAService(
+        library.retriever,
+        as_task(FakeLLM(["See [1] and [2].", "Again [1] and [2]."])),
+        load_prompt("answer"),
+        top_k=6,
+        min_relevance=0.0,
+        max_tokens=50,
+    )
+    rewriter = QueryRewriter(
+        as_task(FakeLLM([json.dumps({"question": QUERY})]), "rewrite"),
+        load_prompt("rewrite"),
+        max_tokens=50,
+    )
+    app.dependency_overrides[get_qa_service] = lambda: service
+    app.dependency_overrides[get_rewriter] = lambda: rewriter
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", headers={"X-User": user}
+    ) as client:
+        conversation = (await client.post("/api/conversations")).json()["id"]
+        path = f"/api/conversations/{conversation}/ask/stream"
+        first = (await client.post(path, json={"question": QUERY})).text
+        follow_up = (await client.post(path, json={"question": "And those?"})).text
+        stored = (await client.get(f"/api/conversations/{conversation}/messages")).json()
+
+    for body in (first, follow_up):
+        events = {
+            line.removeprefix("event: "): json.loads(data.removeprefix("data: "))
+            for line, data in (block.split("\n") for block in body.strip().split("\n\n"))
+        }
+        assert {p["title"] for p in events["retrieval"]["passages"]} == VISIBLE[user]
+        assert {p["title"] for p in events["answer"]["retrieved"]} == VISIBLE[user]
+        assert {s["title"] for s in events["answer"]["sources"]} <= VISIBLE[user]
+    assert {s["title"] for m in stored for s in m["sources"] or []} <= VISIBLE[user]

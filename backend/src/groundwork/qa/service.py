@@ -1,12 +1,18 @@
-"""Answer a question: retrieve, gate, generate, then check the citations."""
+"""Answer a question: retrieve, gate, generate, then check the citations.
+
+`ask` returns the whole answer; `stream` yields the same steps as they happen, the model's raw
+tokens included, and ends with the same checked answer (D24). Both share retrieval, the gate and
+the citation check, so a streamed answer is never checked differently.
+"""
 
 import logging
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters
-from groundwork.llm.base import Message
+from groundwork.llm.base import LLMError, Message, Stop, TextDelta, Usage, UsageEvent
 from groundwork.llm.resilient import ResilientLLM, TokenBudget
 from groundwork.observability.tracing import set_attributes, span
 from groundwork.prompts.loader import Prompt
@@ -38,6 +44,8 @@ class Answer:
     its provider does not report them; `cost_usd` also when the model has no price configured.
     `model` is the model that wrote the reply (after a fallback, not the first one tried), empty
     when the LLM was not called. `prompt_version` is the answer prompt's label, such as answer-2.
+    `first_token_ms` is set by `stream` only: milliseconds from the start of retrieval to the
+    model's first token, None when no token came.
     """
 
     text: str
@@ -51,10 +59,39 @@ class Answer:
     cost_usd: float | None = None
     model: str = ""
     prompt_version: str = ""
+    first_token_ms: int | None = None
 
     @property
     def insufficient_evidence(self) -> bool:
         return self.refusal is not None
+
+
+# What `stream` yields, in this order: one Retrieval, any number of Tokens, one Finished.
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    """The passages found, and whether the relevance gate let the question through."""
+
+    passages: tuple[ScoredPassage, ...]
+    retrieval_ms: int
+    passed_gate: bool
+
+
+@dataclass(frozen=True)
+class Token:
+    """Raw model text: a preview only. Its citations are unchecked and numbered as in the
+    prompt; the Finished answer replaces it."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Finished:
+    answer: Answer
+
+
+AnswerEvent = Retrieval | Token | Finished
 
 
 def _elapsed_ms(started: float) -> int:
@@ -96,6 +133,15 @@ class QAService:
         """The model asked first."""
         return self._llm.chain[0].model
 
+    @property
+    def prompt_version(self) -> str:
+        """The answer prompt's label, such as answer-5."""
+        return self._prompt.label
+
+    def new_budget(self) -> TokenBudget | None:
+        """A fresh per-request token budget, for every LLM call one question makes."""
+        return TokenBudget(self._token_budget) if self._token_budget else None
+
     async def ask(
         self,
         question: str,
@@ -119,6 +165,59 @@ class QAService:
             )
             return answer
 
+    async def stream(
+        self,
+        question: str,
+        filters: SearchFilters | None = None,
+        top_k: int | None = None,
+        *,
+        access: Access,
+        budget: TokenBudget | None = None,
+    ) -> AsyncGenerator[AnswerEvent]:
+        """As `ask`, step by step. A gated question yields no Token and calls no LLM. Raises
+        LLMError if the provider fails, possibly after some Tokens. `budget` is shared with the
+        request's other LLM calls; without one the request gets its own."""
+        started = time.perf_counter()
+        retrieval = await self._retrieve(question, filters, top_k, access)
+        yield retrieval
+        if not retrieval.passed_gate:
+            yield Finished(self._gated(retrieval))
+            return
+
+        system, messages = self._request(question, retrieval.passages)
+        generation_started = time.perf_counter()
+        first_token_ms: int | None = None
+        text: list[str] = []
+        usage = Usage()
+        stop: Stop | None = None
+        events = self._llm.stream(
+            system,
+            messages,
+            max_tokens=self._max_tokens,
+            budget=budget if budget is not None else self.new_budget(),
+        )
+        async for event in events:
+            match event:
+                case TextDelta(delta):
+                    if first_token_ms is None:
+                        first_token_ms = _elapsed_ms(started)
+                    text.append(delta)
+                    yield Token(delta)
+                case UsageEvent(reported):
+                    usage = reported
+                case Stop():
+                    stop = event
+        if stop is None:
+            raise LLMError("The LLM provider ended the stream without finishing.")
+        answer = self._finish(
+            retrieval,
+            "".join(text),
+            generation_ms=_elapsed_ms(generation_started),
+            usage=usage,
+            model=stop.model,
+        )
+        yield Finished(replace(answer, first_token_ms=first_token_ms))
+
     async def _ask(
         self,
         question: str,
@@ -126,55 +225,87 @@ class QAService:
         top_k: int | None,
         access: Access,
     ) -> Answer:
+        retrieval = await self._retrieve(question, filters, top_k, access)
+        if not retrieval.passed_gate:
+            return self._gated(retrieval)
+
+        started = time.perf_counter()
+        system, messages = self._request(question, retrieval.passages)
+        with span(
+            "qa.generate", prompt_version=self._prompt.label, passages=len(retrieval.passages)
+        ):
+            completion = await self._llm.complete(
+                system, messages, max_tokens=self._max_tokens, budget=self.new_budget()
+            )
+        return self._finish(
+            retrieval,
+            completion.text,
+            generation_ms=_elapsed_ms(started),
+            usage=completion.usage,
+            model=completion.model,
+        )
+
+    async def _retrieve(
+        self,
+        question: str,
+        filters: SearchFilters | None,
+        top_k: int | None,
+        access: Access,
+    ) -> Retrieval:
         started = time.perf_counter()
         with span("qa.retrieve") as current:
             result = await self._retriever.retrieve(
                 question, top_k or self._top_k, filters, access=access
             )
             set_attributes(current, best_similarity=result.best_similarity)
-        passages = tuple(result.passages)
-        retrieval_ms = _elapsed_ms(started)
+        return Retrieval(
+            tuple(result.passages),
+            _elapsed_ms(started),
+            passes_relevance_gate(result.best_similarity, self._min_relevance),
+        )
 
-        if not passes_relevance_gate(result.best_similarity, self._min_relevance):
-            return Answer(
-                text="",
-                sources=(),
-                retrieved=passages,
-                retrieval_ms=retrieval_ms,
-                generation_ms=0,
-                refusal="gate",
-                prompt_version=self._prompt.label,
-            )
+    def _gated(self, retrieval: Retrieval) -> Answer:
+        return Answer(
+            text="",
+            sources=(),
+            retrieved=retrieval.passages,
+            retrieval_ms=retrieval.retrieval_ms,
+            generation_ms=0,
+            refusal="gate",
+            prompt_version=self._prompt.label,
+        )
 
-        started = time.perf_counter()
-        budget = TokenBudget(self._token_budget) if self._token_budget else None
-        with span("qa.generate", prompt_version=self._prompt.label, passages=len(passages)):
-            completion = await self._llm.complete(
-                self._prompt.text,
-                [Message("user", build_user_message(question, passages))],
-                max_tokens=self._max_tokens,
-                budget=budget,
-            )
+    def _request(
+        self, question: str, passages: tuple[ScoredPassage, ...]
+    ) -> tuple[str, list[Message]]:
+        return self._prompt.text, [Message("user", build_user_message(question, passages))]
+
+    def _finish(
+        self, retrieval: Retrieval, reply: str, *, generation_ms: int, usage: Usage, model: str
+    ) -> Answer:
+        """The answer from the model's whole reply: a refusal, or the text with its citations
+        checked and renumbered."""
+        passages = retrieval.passages
         # Everything known once the LLM has replied. Each outcome below fills in the rest.
         generated = Answer(
             text="",
             sources=(),
             retrieved=passages,
-            retrieval_ms=retrieval_ms,
-            generation_ms=_elapsed_ms(started),
-            input_tokens=completion.usage.input_tokens,
-            output_tokens=completion.usage.output_tokens,
-            cost_usd=completion.usage.cost_usd,
-            model=completion.model,
+            retrieval_ms=retrieval.retrieval_ms,
+            generation_ms=generation_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cost_usd=usage.cost_usd,
+            model=model,
             prompt_version=self._prompt.label,
         )
 
         # `in`, not `==`: a model that adds a word or a full stop still means the same thing.
-        if INSUFFICIENT_EVIDENCE in completion.text:
+        if INSUFFICIENT_EVIDENCE in reply:
             return replace(generated, refusal="model")
 
         with span("qa.citations") as current:
-            validated = validate(completion.text, len(passages))
+            validated = validate(reply, len(passages))
             set_attributes(
                 current,
                 cited=len(validated.cited_ids_in_order),

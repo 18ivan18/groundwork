@@ -20,7 +20,11 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. The API docs are at <http://localhost:8080/api/docs>.
+Open <http://localhost:8080>. The API docs are at <http://localhost:8080/api/docs>. `POST /api/ask`
+answers one question; the chat uses conversations (`POST /api/conversations`, `GET /api/conversations`,
+`GET /api/conversations/{id}/messages`) and streams each answer as server-sent events from
+`POST /api/conversations/{id}/ask/stream`: `rewrite` (follow-ups), `retrieval`, `token`s, then the
+checked `answer` (or `error`) and `done`.
 
 The first start builds the images, downloads the corpora (see [Corpora](#corpora)) and indexes them.
 Later starts take about 10 seconds. `docker compose down` keeps the volumes and `docker compose down -v`

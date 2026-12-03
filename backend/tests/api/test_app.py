@@ -52,6 +52,7 @@ def test_openapi_lists_the_routes_and_the_502(app: FastAPI) -> None:
         "/api/ask",
         "/api/conversations",
         "/api/conversations/{conversation_id}/messages",
+        "/api/conversations/{conversation_id}/ask/stream",
         "/api/documents",
         "/api/documents/{doc_id}",
         "/api/documents/{doc_id}/file",

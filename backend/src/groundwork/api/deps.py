@@ -10,7 +10,9 @@ from groundwork.container import Container
 from groundwork.domain.users import User
 from groundwork.ingestion.uploads import UploadService
 from groundwork.library import LibraryService
+from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
+from groundwork.qa.rewrite import QueryRewriter
 from groundwork.qa.service import QAService
 
 
@@ -55,6 +57,15 @@ def get_conversations(request: Request) -> ConversationStore:
     return conversations
 
 
+def get_rewriter(request: Request) -> QueryRewriter:
+    return cast(QueryRewriter, request.app.state.rewriter)
+
+
+def get_answer_cache(request: Request) -> AnswerCache | None:
+    """None without a database: answers are then never cached."""
+    return get_container(request).answer_cache
+
+
 def get_library(request: Request) -> LibraryService:
     container = get_container(request)
     return LibraryService(container.store, container.jobs, data_dir=container.settings.data_dir)
@@ -68,3 +79,5 @@ ConversationsDep = Annotated[ConversationStore, Depends(get_conversations)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 QAServiceDep = Annotated[QAService, Depends(get_qa_service)]
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
+RewriterDep = Annotated[QueryRewriter, Depends(get_rewriter)]
+AnswerCacheDep = Annotated[AnswerCache | None, Depends(get_answer_cache)]
