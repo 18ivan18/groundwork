@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -32,6 +33,7 @@ def test_answer_has_the_documented_shape(make_client: ClientFactory) -> None:
             "excerpt": "Anvil fact 2.",
             "chunk_id": "doc:2",
             "retrieval": {"dense_rank": 2, "sparse_rank": 3, "rrf_score": 0.0323, "rerank_rank": 2},
+            "highlights": [],
         }
     ]
     assert set(body["timings_ms"]) == {"retrieval", "generation"}
@@ -116,6 +118,21 @@ def test_filters_are_optional(make_client: ClientFactory, retriever: StubRetriev
 )
 def test_invalid_requests_are_rejected(make_client: ClientFactory, payload: dict[str, Any]) -> None:
     assert make_client().post("/api/ask", json=payload).status_code == 422
+
+
+def test_sources_highlight_the_sentences_that_support_the_answer(
+    make_client: ClientFactory, retriever: StubRetriever
+) -> None:
+    text = "Intro. Anvils cost 40 EUR each. Roofs leak."
+    passage = make_passage(1)
+    retriever.passages = [replace(passage, chunk=replace(passage.chunk, text=text))]
+
+    body = make_client("Anvils cost 40 EUR [1].").post("/api/ask", json=QUESTION).json()
+
+    [source] = body["sources"]
+    assert [text[h["start"] : h["end"]] for h in source["highlights"]] == [
+        "Anvils cost 40 EUR each."
+    ]
 
 
 def test_question_length_limits_are_inclusive(make_client: ClientFactory) -> None:

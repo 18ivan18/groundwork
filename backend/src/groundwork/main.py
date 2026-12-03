@@ -41,6 +41,7 @@ from groundwork.ingestion.pg_jobs import PgJobQueue
 from groundwork.llm.base import LLMError
 from groundwork.llm.routing import LLMRouter
 from groundwork.observability.tracing import configure_tracing, request_id, set_attributes, span
+from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
 from groundwork.retrieval.embedder import Embedder
 from groundwork.retrieval.pgvector_store import PgVectorStore
@@ -82,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 app.state.users,
                 PgJobQueue(pool),
                 ConversationStore(pool),
+                AnswerCache(pool),
             )
         container: Container = app.state.container
         # What a process that died before publishing wrote, in every index: a sync also takes
@@ -93,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.qa_service = services.qa
         app.state.llm_model = services.qa.model
         app.state.upload_service = services.uploads
+        app.state.rewriter = services.rewriter
         yield
     finally:
         if pool is not None:

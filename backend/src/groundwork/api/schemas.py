@@ -155,8 +155,18 @@ class PassageResponse(BaseModel):
     retrieval: RetrievalInfo = Field(description="How the two searches ranked this passage.")
 
 
+class Highlight(BaseModel):
+    start: int = Field(ge=0, description="The first character highlighted in `excerpt`.")
+    end: int = Field(ge=0, description="One past the last: `excerpt[start:end]` is highlighted.")
+
+
 class SourceResponse(PassageResponse):
     id: int = Field(description="The number that cites this passage in the answer, as in [1].")
+    highlights: list[Highlight] = Field(
+        default=[],
+        description="The sentences of `excerpt` that support the answer sentences citing this "
+        "passage, in order and not overlapping. Empty when none was found.",
+    )
 
 
 class Timings(BaseModel):
@@ -438,3 +448,59 @@ class MessageResponse(BaseModel):
     )
     refusal: str | None = Field(description="Why no answer was written, when none was.")
     created_at: datetime = Field(description="When it was stored.")
+
+
+# The events of `POST /api/conversations/{id}/ask/stream`, in order: `rewrite` (follow-ups only),
+# `retrieval`, `token`s, `answer` or `error`, then `done`.
+
+
+class RewriteEvent(BaseModel):
+    question: str = Field(description="The question as asked.")
+    rewritten: str = Field(description="The standalone question searched for.")
+
+
+class RetrievalEvent(BaseModel):
+    passages: list[PassageResponse] = Field(description="Every passage retrieved.")
+    gate: Literal["passed", "refused"] = Field(
+        description="`refused` when no passage is relevant enough: no tokens follow, and the "
+        "answer is a refusal."
+    )
+    cached: bool = Field(description="True when the answer comes from the answer cache.")
+
+
+class TokenEvent(BaseModel):
+    text: str = Field(
+        description="Raw model text, a preview: its citations are unchecked until `answer`."
+    )
+
+
+class StreamTimings(Timings):
+    first_token: int | None = Field(
+        description="Milliseconds from the start of the search to the model's first token; "
+        "null when no token was streamed."
+    )
+
+
+class AnswerEvent(BaseModel):
+    """The checked answer. It replaces the streamed preview (D24)."""
+
+    message_id: int = Field(description="The stored answer's ID in the conversation.")
+    answer: str = Field(description="Empty when insufficient_evidence is true.")
+    insufficient_evidence: bool = Field(description="True when no answer was written.")
+    refusal: Literal["gate", "model", "no_citations"] | None = Field(
+        description="Why no answer was written: the relevance gate, the model found no "
+        "evidence, or its reply cited nothing it was given."
+    )
+    sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
+    retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
+    timings_ms: StreamTimings = Field(description="Where the time went; zeros for a cache hit.")
+    model: str | None = Field(description="The model that wrote the answer; null if none did.")
+    prompt_version: str = Field(description="The answer prompt's version, such as answer-5.")
+    cached: bool = Field(description="True when the answer comes from the answer cache.")
+    rewrite: str | None = Field(
+        description="The standalone question a follow-up was rewritten to; null otherwise."
+    )
+
+
+class ErrorEvent(BaseModel):
+    message: str = Field(description="A message that is safe to show to users.")

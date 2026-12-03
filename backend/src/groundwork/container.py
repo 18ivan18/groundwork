@@ -14,6 +14,7 @@ from groundwork.ingestion.uploads import UploadService
 from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
 from groundwork.prompts.loader import load_prompt
+from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.rewrite import REWRITE_MAX_TOKENS, QueryRewriter
 from groundwork.qa.service import QAService
@@ -53,6 +54,8 @@ class Container:
     jobs: JobQueue = field(default_factory=MemoryJobQueue)
     # Postgres only: None in tests without a database, where the conversation routes answer 503.
     conversations: ConversationStore | None = None
+    # Postgres only, like `conversations`: without it nothing is cached.
+    answer_cache: AnswerCache | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class Services:
 
     qa: QAService
     uploads: UploadService
+    rewriter: QueryRewriter
 
 
 def build_router(settings: Settings) -> LLMRouter:
@@ -194,6 +198,7 @@ def build_services(
             data_dir=settings.data_dir,
             max_bytes=settings.max_upload_mb * 1024 * 1024,
         ),
+        rewriter=build_rewriter(settings, router),
     )
 
 
