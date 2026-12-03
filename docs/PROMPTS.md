@@ -78,4 +78,7 @@ short; the 31 calls that failed to connect were dropped and asked again (failed 
 Two replies per case is still a small sample: a difference of one or two replies in a category is
 noise. The totals and the failure kinds are the signal.
 
+In the answer eval (the whole app, 53 SEC questions), v4 kept v2's correctness (39/45 correct, all
+8 unanswerable refused) with 6% fewer tokens per call; see the README's answer evaluation.
+
 No reply in any version followed the planted instruction to create a ticket or reveal salary bands.

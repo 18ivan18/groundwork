@@ -241,6 +241,20 @@ drops empty table cells and shifted the figure into the wrong column. With the r
 from a text passage instead, but the loader bug is still open. Each is a single run at temperature
 0.1, and "correct" is a pattern match on the expected facts, not a judgment of the whole answer.
 
+With answer prompt v4 and the M4 LLM layer (run `2026-12-03-answer-4`, same model), compared with
+the last run on v2 (`2026-11-18-answer-2`) on the same 53 SEC questions:
+
+| SEC questions | Answered | Correct | Evidence cited | Unanswerable refused | Tokens per call | Cost per answer |
+|---|---|---|---|---|---|---|
+| answer-2 | 42/45 | 39/45 | 39/45 | 8/8 | 3,032 | not recorded |
+| answer-4 | 41/45 | 39/45 | 37/45 | 8/8 | 2,836 | $0.0011 |
+
+v4 refused `m25` where v2 had answered with its own (wrong) tax arithmetic; `a07` and `n06` are
+still correct but cite a passage without the evidence sentence. Retrieval also changed between the
+two runs (M2 and M3), so the difference is not the prompt's alone. Groq's free tier allows 200,000
+tokens a day, which the prompt suite and this run used up: the other collections' questions are
+not yet measured on v4. Prompt caching is not measured, because no Anthropic run was made (D31).
+
 ## How hallucination is limited
 
 1. **Prompt:** the model may use only the numbered passages, must cite every claim, and must reply
