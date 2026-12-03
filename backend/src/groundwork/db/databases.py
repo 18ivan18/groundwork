@@ -17,8 +17,9 @@ from groundwork.db.pool import Pool, open_pool
 from groundwork.retrieval.indexes import HNSW_INDEX_PREFIX
 
 # The tables to truncate, with those that refer to them, for a database with no documents or
-# indexes.
-EMPTIED_TABLES = "indexes, documents, collections, users"
+# indexes. The answer cache too: its keys name index ids and generations, which a new index in an
+# emptied database can reach again.
+EMPTIED_TABLES = "indexes, documents, collections, users, answer_cache"
 
 
 class WrongDatabaseError(RuntimeError):
