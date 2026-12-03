@@ -20,6 +20,49 @@ export function json(body: unknown, init: ResponseInit = {}): Response {
   });
 }
 
+/** One Server-Sent Event as the API writes it. */
+export function sseEvent(event: string, data: unknown = {}): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+/** A text/event-stream response whose body arrives in exactly these pieces, then ends. */
+export function sseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/**
+ * A stream the test writes to while the screen reads it: `send` an event, then `close` it or
+ * `drop` the connection. `response` is what the fake API answers with.
+ */
+export function liveStream() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(started) {
+      controller = started;
+    },
+  });
+  return {
+    response: new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+    send(event: string, data: unknown = {}) {
+      controller.enqueue(encoder.encode(sseEvent(event, data)));
+    },
+    close() {
+      controller.close();
+    },
+    drop() {
+      controller.error(new TypeError("network error"));
+    },
+  };
+}
+
 /** What the shell asks for on every page: /me, /users and /health. */
 export function shellHandlers(): Record<string, FakeHandler> {
   return {

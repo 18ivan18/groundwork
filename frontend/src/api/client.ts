@@ -6,27 +6,40 @@ import type { z } from "zod";
 import { currentUser } from "@/lib/currentUser";
 
 import {
+  AnswerEventSchema,
   AskResponseSchema,
   BulkDeleteResponseSchema,
   ClientConfigSchema,
   CollectionListSchema,
+  ConversationListSchema,
+  ConversationSchema,
   DocumentDetailSchema,
   DocumentListSchema,
+  DoneEventSchema,
+  ErrorEventSchema,
   HealthSchema,
   JobListSchema,
   JobSchema,
   LibraryDocumentSchema,
   LibraryFacetsSchema,
+  MessageListSchema,
+  RetrievalEventSchema,
+  RewriteEventSchema,
+  TokenEventSchema,
   UploadResponseSchema,
   UserListSchema,
   UserSchema,
 } from "./schemas";
+import { SseParser, type SseMessage } from "./sse";
 import type {
   AskRequest,
   AskResponse,
   BulkDeleteResponse,
   ClientConfig,
   Collection,
+  Conversation,
+  Message,
+  StreamEvent,
   DocumentDetail,
   DocumentListParams,
   DocumentPage,
@@ -109,7 +122,9 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
     const headers = new Headers(init?.headers);
     headers.set("X-User", currentUser());
     response = await fetch(`/api${path}`, { ...init, headers });
-  } catch {
+  } catch (error) {
+    // The caller cancelled: let them see their own AbortError.
+    if (init?.signal?.aborted) throw error;
     throw new ApiError(0, NETWORK_ERROR);
   }
   if (!response.ok) throw await errorFrom(response);
@@ -292,4 +307,112 @@ export function cancelJob(jobId: string): Promise<Job> {
 
 export function askQuestion(body: AskRequest): Promise<AskResponse> {
   return request("/ask", AskResponseSchema, jsonBody("POST", body));
+}
+
+/** The user's conversations, newest activity first. */
+export function listConversations(): Promise<Conversation[]> {
+  return request("/conversations", ConversationListSchema);
+}
+
+export function createConversation(title?: string): Promise<Conversation> {
+  return request("/conversations", ConversationSchema, jsonBody("POST", title ? { title } : {}));
+}
+
+/** A conversation's messages, oldest first. Another user's conversation is a 404, like a missing one. */
+export function listMessages(conversationId: string): Promise<Message[]> {
+  return request(`/conversations/${id(conversationId)}/messages`, MessageListSchema);
+}
+
+const CONNECTION_LOST =
+  "The connection was lost before the answer finished. Check that the API is running and try again.";
+
+const STREAM_SCHEMAS = {
+  rewrite: RewriteEventSchema,
+  retrieval: RetrievalEventSchema,
+  token: TokenEventSchema,
+  answer: AnswerEventSchema,
+  error: ErrorEventSchema,
+  done: DoneEventSchema,
+} as const;
+
+function streamEvent(path: string, message: SseMessage): StreamEvent | null {
+  if (!Object.hasOwn(STREAM_SCHEMAS, message.event)) return null;
+  const type = message.event as StreamEvent["type"];
+  let body: unknown;
+  try {
+    body = JSON.parse(message.data);
+  } catch {
+    console.warn(`Unreadable ${type} event from /api${path}`);
+    return null;
+  }
+  return { type, data: checked(path, STREAM_SCHEMAS[type], body) } as StreamEvent;
+}
+
+/**
+ * Ask a question in a conversation and yield the server's events as they arrive:
+ * `rewrite`?, `retrieval`, `token`*, then `answer` or `error`, and `done` last.
+ *
+ * A missing conversation, or another user's, throws an ApiError before any event. Once the
+ * stream is open nothing is thrown: a dropped connection, or a stream that ends without its
+ * answer, becomes an `error` event, and `done` always comes last. Aborting `signal` ends the
+ * stream quietly, without further events.
+ */
+export async function* askStream(
+  conversationId: string,
+  body: AskRequest,
+  signal?: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const path = `/conversations/${id(conversationId)}/ask/stream`;
+  const init = jsonBody("POST", body);
+  init.headers = { ...init.headers, Accept: "text/event-stream" };
+  let response: Response;
+  try {
+    response = await send(path, { ...init, signal });
+  } catch (error) {
+    if (signal?.aborted) return;
+    throw error;
+  }
+  if (!response.body) {
+    yield { type: "error", data: { message: CONNECTION_LOST } };
+    yield { type: "done", data: {} };
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  // Whether the answer, or an error instead of it, has arrived.
+  let settled = false;
+  try {
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch {
+        if (signal?.aborted) return;
+        break;
+      }
+      const text = chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      const messages = [...parser.push(text), ...(chunk.done ? parser.end() : [])];
+      for (const message of messages) {
+        const event = streamEvent(path, message);
+        if (!event) continue;
+        if (event.type === "done") {
+          if (!settled) yield { type: "error", data: { message: CONNECTION_LOST } };
+          yield event;
+          return;
+        }
+        if (event.type === "answer" || event.type === "error") settled = true;
+        yield event;
+        if (signal?.aborted) return;
+      }
+      if (chunk.done) break;
+    }
+    if (signal?.aborted) return;
+    if (!settled) yield { type: "error", data: { message: CONNECTION_LOST } };
+    yield { type: "done", data: {} };
+  } finally {
+    // Stops the download when the caller aborts or stops reading early.
+    reader.cancel().catch(() => undefined);
+  }
 }

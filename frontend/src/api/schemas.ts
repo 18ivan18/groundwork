@@ -126,7 +126,17 @@ export const PassageSchema = z.object({
   }),
 });
 
-export const SourceSchema = PassageSchema.extend({ id: z.number() });
+/** A range of characters in a passage's `excerpt`: `excerpt.slice(start, end)`. */
+export const HighlightSchema = z.object({ start: z.number(), end: z.number() });
+
+export const SourceSchema = PassageSchema.extend({
+  id: z.number(),
+  /**
+   * The sentences that support the answer, as ranges of `excerpt`. Left out by `/api/ask` and by
+   * answers saved before highlighting existed.
+   */
+  highlights: z.array(HighlightSchema).optional(),
+});
 
 export const AskResponseSchema = z.object({
   answer: z.string(),
@@ -149,3 +159,66 @@ export const UserSchema = z.object({
 });
 
 export const UserListSchema = z.array(UserSchema);
+
+// --- Conversations and the answer stream (M5) --------------------------------------------------
+
+export const ConversationSchema = z.object({
+  id: z.string(),
+  title: z.string().nullable(),
+  created_at: z.string(),
+});
+
+export const ConversationListSchema = z.array(ConversationSchema);
+
+export const MessageSchema = z.object({
+  id: z.number(),
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  /** The standalone question a follow-up was rewritten to; null when it was not rewritten. */
+  rewrite: z.string().nullable(),
+  /** The cited passages of an answer; null for a question, and for answers saved without them. */
+  sources: z.array(SourceSchema).nullable(),
+  /** Why no answer was written; null when one was. */
+  refusal: z.string().nullable(),
+  created_at: z.string(),
+});
+
+export const MessageListSchema = z.array(MessageSchema);
+
+/** `rewrite`: only for a follow-up, the question as it was searched. */
+export const RewriteEventSchema = z.object({ question: z.string(), rewritten: z.string() });
+
+/** `retrieval`: what was found, and whether the relevance gate let it through to the model. */
+export const RetrievalEventSchema = z.object({
+  passages: z.array(PassageSchema),
+  gate: z.enum(["passed", "refused"]),
+  cached: z.boolean(),
+});
+
+/** `token`: a piece of the unchecked preview. */
+export const TokenEventSchema = z.object({ text: z.string() });
+
+/** `answer`: the checked answer, which replaces the preview (D24). */
+export const AnswerEventSchema = z.object({
+  message_id: z.number(),
+  answer: z.string(),
+  insufficient_evidence: z.boolean(),
+  refusal: z.string().nullable(),
+  sources: z.array(SourceSchema),
+  retrieved: z.array(PassageSchema),
+  timings_ms: z.object({
+    retrieval: z.number(),
+    generation: z.number(),
+    first_token: z.number().nullable(),
+  }),
+  model: z.string().nullable(),
+  prompt_version: z.string(),
+  cached: z.boolean(),
+  rewrite: z.string().nullable(),
+});
+
+/** `error`: a safe message; the answer will not come. */
+export const ErrorEventSchema = z.object({ message: z.string() });
+
+/** `done`: always last. */
+export const DoneEventSchema = z.object({});
