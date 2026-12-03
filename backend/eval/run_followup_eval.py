@@ -182,11 +182,8 @@ def _cell(text: str) -> str:
 def report(outcomes: Sequence[Outcome], *, header: str, k_values: Sequence[int] = K_VALUES) -> str:
     columns = [f"Document@{k}" for k in k_values] + [f"Evidence@{k}" for k in k_values]
     table = [f"| Searched with | {' | '.join(columns)} |", "|---|" + "---|" * len(columns)]
-    for label, pick in (
-        ("Raw follow-up", lambda o: o.raw),
-        ("Rewritten", lambda o: o.rewritten),
-    ):
-        chosen = [pick(o) for o in outcomes]
+    for label, rewritten in (("Raw follow-up", False), ("Rewritten", True)):
+        chosen = [o.rewritten if rewritten else o.raw for o in outcomes]
         cells = [_count([r.document for r in chosen], k) for k in k_values]
         cells += [_count([r.evidence for r in chosen], k) for k in k_values]
         table.append(f"| {label} | {' | '.join(cells)} |")
@@ -256,8 +253,8 @@ async def run(
     if not path.exists():
         RUNS_DIR.mkdir(exist_ok=True)
         started = datetime.now(UTC).isoformat(timespec="seconds")
-        header = {"type": "run", "model": route.model, "prompt": rewriter.prompt.label}
-        append(path, {**header, "corpora_version": version, "started_at": started})
+        run_record = {"type": "run", "model": route.model, "prompt": rewriter.prompt.label}
+        append(path, {**run_record, "corpora_version": version, "started_at": started})
     for item in items:
         if item.id in rewrites:
             continue
