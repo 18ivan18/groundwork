@@ -9,13 +9,7 @@ import type { AskFilters } from "@/api/types";
 
 import { applyEvent, failTurn, isInProgress, newTurn, stopTurn, turnsFromMessages, type Turn } from "./turns";
 
-const TITLE_LENGTH = 80;
 const UNKNOWN_ERROR = "Something went wrong. Please try again.";
-
-/** A new conversation is named after its first question. */
-export function titleFor(question: string): string {
-  return question.length <= TITLE_LENGTH ? question : `${question.slice(0, TITLE_LENGTH - 1)}…`;
-}
 
 export function useConversations() {
   return useQuery({ queryKey: queryKeys.conversations.list(), queryFn: listConversations });
@@ -70,7 +64,8 @@ export function useChat() {
     let id = conversationId;
     try {
       if (id === null) {
-        const created = await createConversation(titleFor(question));
+        // Untitled: the server names it after its first question once that is answered.
+        const created = await createConversation();
         if (controller.signal.aborted) return;
         id = created.id;
         queryClient.setQueryData(queryKeys.conversations.messages(id), []);
@@ -86,7 +81,8 @@ export function useChat() {
       );
     } finally {
       if (stream.current?.controller === controller) stream.current = null;
-      // A new conversation, its title, or its place in the list may have changed.
+      // A new conversation's title (set by the server with its first answer), or its place in
+      // the list, may have changed.
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations.list() });
     }
   }

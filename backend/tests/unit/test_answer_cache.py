@@ -1,7 +1,9 @@
+from datetime import date
 from typing import Any
 
 import pytest
 
+from groundwork.domain.models import SearchFilters
 from groundwork.qa.cache import cache_key, normalise_question
 
 BASE: dict[str, Any] = {
@@ -11,6 +13,8 @@ BASE: dict[str, Any] = {
     "generation": 7,
     "prompt_version": "answer/v4",
     "model": "llama-3.3-70b",
+    "filters": None,
+    "top_k": 6,
 }
 
 
@@ -70,6 +74,8 @@ def test_publishing_the_index_invalidates_the_key() -> None:
         {"prompt_version": "answer/v5"},
         {"model": "qwen3-32b"},
         {"question": "What is the meal allowance?"},
+        {"top_k": 10},
+        {"filters": SearchFilters(collections=("sec-10k",))},
     ],
 )
 def test_every_part_is_in_the_key(change: dict[str, Any]) -> None:
@@ -82,3 +88,43 @@ def test_questions_differing_only_in_a_year_do_not_share_a_key() -> None:
 
 def test_questions_differing_only_in_a_number_do_not_share_a_key() -> None:
     assert key(question="Is the limit 3.5%?") != key(question="Is the limit 35%?")
+
+
+FILTERS = SearchFilters(
+    collections=("sec-10k", "engineering"),
+    doc_types=("runbook", "10-K"),
+    date_from=date(2024, 1, 1),
+    date_to=date(2024, 12, 31),
+    metadata={"ticker": "ACME", "year": "2024"},
+)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        SearchFilters(collections=("sec-10k",)),
+        SearchFilters(doc_types=("runbook",)),
+        SearchFilters(date_from=date(2024, 1, 1)),
+        SearchFilters(date_to=date(2024, 1, 1)),
+        SearchFilters(metadata={"ticker": "ACME"}),
+        SearchFilters(metadata={"ticker": "OTHER"}),
+    ],
+)
+def test_different_filters_do_not_share_a_key(other: SearchFilters) -> None:
+    assert key(filters=other) != key(filters=FILTERS)
+    assert key(filters=other) != key()
+
+
+def test_the_same_filters_in_another_order_share_a_key() -> None:
+    reordered = SearchFilters(
+        collections=("engineering", "sec-10k"),
+        doc_types=("10-K", "runbook"),
+        date_from=date(2024, 1, 1),
+        date_to=date(2024, 12, 31),
+        metadata={"year": "2024", "ticker": "ACME"},
+    )
+    assert key(filters=reordered) == key(filters=FILTERS)
+
+
+def test_empty_filters_are_no_filters() -> None:
+    assert key(filters=SearchFilters()) == key()

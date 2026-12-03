@@ -207,8 +207,35 @@ function RetrievedList({ turn }: { turn: Turn }) {
   );
 }
 
-/** The gate refused, or the model found the passages don't answer it (18-states.html). */
+const NOT_COVERED = "The documents you can see don't cover this.";
+
+/** What each refusal code from the API means, in words (18-states.html). */
+const REFUSALS: Record<string, { title: string; detail: string } | undefined> = {
+  gate: {
+    title: NOT_COVERED,
+    detail: "Nothing you can see came close enough to the question to answer it.",
+  },
+  model: {
+    title: NOT_COVERED,
+    detail: "The closest passages were read, and none of them answers the question.",
+  },
+  no_citations: {
+    title: "This answer couldn't be checked.",
+    detail:
+      "The model's reply didn't cite the passages it was given, so it isn't shown. Asking again may work.",
+  },
+};
+const UNKNOWN_REFUSAL = {
+  title: NOT_COVERED,
+  detail: "No answer could be written from the documents you can see.",
+};
+
+/** The gate refused, the model found the passages don't answer it, or its reply cited nothing.
+ * The code itself is never shown: one this screen doesn't know gets a general sentence. */
 function Refusal({ turn }: { turn: Turn }) {
+  const code = turn.refusal;
+  const known = code !== null && Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : undefined;
+  const { title, detail } = known ?? UNKNOWN_REFUSAL;
   return (
     <article aria-label="No answer" className={`${ANSWER} border-warning-bg`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -216,9 +243,9 @@ function Refusal({ turn }: { turn: Turn }) {
           <CircleAlert aria-hidden="true" className="size-3.5" />
           No answer
         </span>
-        <b className="text-[15px]">The documents you can see don't cover this.</b>
+        <b className="text-[15px]">{title}</b>
       </div>
-      {turn.refusal && <p className="text-sm">{turn.refusal}</p>}
+      <p className="text-sm">{detail}</p>
       {turn.retrieved.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <p className="text-[13px] text-muted-foreground">

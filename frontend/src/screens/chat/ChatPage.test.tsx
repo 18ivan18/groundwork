@@ -32,6 +32,14 @@ const HISTORY: Message[] = [
 ];
 
 const FOLLOW_UP = "And in London?";
+
+const NOT_COVERED = "The documents you can see don't cover this.";
+const REFUSAL_TEXT = {
+  gate: "Nothing you can see came close enough to the question to answer it.",
+  model: "The closest passages were read, and none of them answers the question.",
+  no_citations:
+    "The model's reply didn't cite the passages it was given, so it isn't shown. Asking again may work.",
+};
 const REWRITTEN = "What is the hotel limit per night in London?";
 
 function chatApi(extra: Record<string, unknown> = {}) {
@@ -127,7 +135,7 @@ describe("chat: conversation list", () => {
         makeMessage({ id: 5, content: "Who approves trips?", rewrite: "Who approves business trips?" }),
         makeMessage({ id: 6, role: "assistant", content: "Your manager [1].", sources: null }),
         makeMessage({ id: 7, content: "Is there a ski allowance?" }),
-        makeMessage({ id: 8, role: "assistant", content: "", refusal: "Nothing covers this." }),
+        makeMessage({ id: 8, role: "assistant", content: "", refusal: "model" }),
       ],
     });
     await renderApp("/chat");
@@ -138,7 +146,30 @@ describe("chat: conversation list", () => {
     expect(await screen.findByText("Your manager [1].")).toBeTruthy();
     expect(screen.getByText("Searched as: “Who approves business trips?”")).toBeTruthy();
     const refusal = screen.getByRole("article", { name: "No answer" });
-    expect(within(refusal).getByText("Nothing covers this.")).toBeTruthy();
+    expect(within(refusal).getByText(REFUSAL_TEXT.model)).toBeTruthy();
+    expect(within(refusal).queryByText("model")).toBeNull();
+  });
+
+  it.each([
+    ["gate", NOT_COVERED, REFUSAL_TEXT.gate],
+    ["model", NOT_COVERED, REFUSAL_TEXT.model],
+    ["no_citations", "This answer couldn't be checked.", REFUSAL_TEXT.no_citations],
+    ["something_new", NOT_COVERED, "No answer could be written from the documents you can see."],
+  ])("explains a %s refusal in words, never its code", async (code, title, detail) => {
+    chatApi({
+      "GET /api/conversations/c-2/messages": [
+        makeMessage({ id: 7, content: "Is there a ski allowance?" }),
+        makeMessage({ id: 8, role: "assistant", content: "", refusal: code }),
+      ],
+    });
+    await renderApp("/chat");
+
+    await openConversation("On-call");
+
+    const refusal = await screen.findByRole("article", { name: "No answer" });
+    expect(within(refusal).getByText(title)).toBeTruthy();
+    expect(within(refusal).getByText(detail)).toBeTruthy();
+    expect(refusal.textContent).not.toContain(code);
   });
 
   it("says a conversation is not found, the same as another user's", async () => {
@@ -238,17 +269,18 @@ describe("chat: asking", () => {
     expect(mark?.textContent).toBe("The limit there is 220 EUR per night.");
   });
 
-  it("starts a conversation on the first question and refreshes the list", async () => {
+  it("starts an untitled conversation, and lists the title the server gives it", async () => {
     const stream = liveStream();
     let created = false;
+    let answered = false;
     const fetchMock = chatApi({
       "GET /api/conversations": () =>
-        created ? [makeConversation({ id: "new-1", title: "Who approves trips?" })] : [],
+        created
+          ? [makeConversation({ id: "new-1", title: answered ? "Who approves trips?" : null })]
+          : [],
       "POST /api/conversations": () => {
         created = true;
-        return json(makeConversation({ id: "new-1", title: "Who approves trips?" }), {
-          status: 201,
-        });
+        return json(makeConversation({ id: "new-1", title: null }), { status: 201 });
       },
       "POST /api/conversations/new-1/ask/stream": () => stream.response,
     });
@@ -257,16 +289,22 @@ describe("chat: asking", () => {
 
     await ask("Who approves trips?");
     await send(stream, "retrieval", { passages: [], gate: "passed", cached: false });
+    answered = true;
     await send(stream, "answer", makeAnswerEvent({ answer: "Your manager [1]." }));
     await send(stream, "done");
 
     const [creation] = fetchMock.mock.calls.filter(
       ([input, init]) => String(input) === "/api/conversations" && init?.method === "POST",
     );
-    expect(JSON.parse(String(creation[1]?.body))).toEqual({ title: "Who approves trips?" });
+    // The server names the conversation after its first question; the client sends no title.
+    expect(JSON.parse(String(creation[1]?.body))).toEqual({});
     const list = screen.getByRole("navigation", { name: "Conversations" });
-    expect(await within(list).findByRole("button", { current: true })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Who approves trips?", level: 1 })).toBeTruthy();
+    expect(
+      await within(list).findByRole("button", { current: true, name: /Who approves trips\?/ }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "Who approves trips?", level: 1 }),
+    ).toBeTruthy();
   });
 
   it("drops the preview and shows the error when the stream fails mid-answer", async () => {
@@ -305,7 +343,7 @@ describe("chat: asking", () => {
       makeAnswerEvent({
         answer: "",
         insufficient_evidence: true,
-        refusal: "The documents you can see don't cover this question.",
+        refusal: "gate",
         sources: [],
         retrieved: [closest],
       }),

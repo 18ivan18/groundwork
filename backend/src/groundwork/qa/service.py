@@ -11,6 +11,8 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from opentelemetry.trace import Span
+
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters
 from groundwork.llm.base import LLMError, Message, Stop, TextDelta, Usage, UsageEvent
 from groundwork.llm.resilient import ResilientLLM, TokenBudget
@@ -44,8 +46,9 @@ class Answer:
     its provider does not report them; `cost_usd` also when the model has no price configured.
     `model` is the model that wrote the reply (after a fallback, not the first one tried), empty
     when the LLM was not called. `prompt_version` is the answer prompt's label, such as answer-2.
-    `first_token_ms` is set by `stream` only: milliseconds from the start of retrieval to the
-    model's first token, None when no token came.
+    `first_token_ms` is set by `stream` only: milliseconds from the start of the request (see
+    `QAService.stream`) to the model's first token, None when no token came. It is defined there
+    and nowhere else.
     """
 
     text: str
@@ -91,7 +94,22 @@ class Finished:
     answer: Answer
 
 
-AnswerEvent = Retrieval | Token | Finished
+AnswerStep = Retrieval | Token | Finished
+
+
+def _trace_answer(current: Span, answer: Answer) -> None:
+    """The answer's outcome on its `qa.ask` span: no question or answer text."""
+    set_attributes(
+        current,
+        refusal=answer.refusal,
+        retrieved=len(answer.retrieved),
+        cited=len(answer.sources),
+        retrieval_ms=answer.retrieval_ms,
+        generation_ms=answer.generation_ms,
+        first_token_ms=answer.first_token_ms,
+        model=answer.model,
+        cost_usd=answer.cost_usd,
+    )
 
 
 def _elapsed_ms(started: float) -> int:
@@ -138,6 +156,10 @@ class QAService:
         """The answer prompt's label, such as answer-5."""
         return self._prompt.label
 
+    def effective_top_k(self, top_k: int | None) -> int:
+        """How many passages a search returns: `top_k` when asked for, else the default."""
+        return top_k or self._top_k
+
     def new_budget(self) -> TokenBudget | None:
         """A fresh per-request token budget, for every LLM call one question makes."""
         return TokenBudget(self._token_budget) if self._token_budget else None
@@ -153,16 +175,7 @@ class QAService:
         """Answer from the documents `access` may read. Raises LLMError if the provider fails."""
         with span("qa.ask", prompt_version=self._prompt.label) as current:
             answer = await self._ask(question, filters, top_k, access)
-            set_attributes(
-                current,
-                refusal=answer.refusal,
-                retrieved=len(answer.retrieved),
-                cited=len(answer.sources),
-                retrieval_ms=answer.retrieval_ms,
-                generation_ms=answer.generation_ms,
-                model=answer.model,
-                cost_usd=answer.cost_usd,
-            )
+            _trace_answer(current, answer)
             return answer
 
     async def stream(
@@ -173,40 +186,63 @@ class QAService:
         *,
         access: Access,
         budget: TokenBudget | None = None,
-    ) -> AsyncGenerator[AnswerEvent]:
-        """As `ask`, step by step. A gated question yields no Token and calls no LLM. Raises
-        LLMError if the provider fails, possibly after some Tokens. `budget` is shared with the
-        request's other LLM calls; without one the request gets its own."""
-        started = time.perf_counter()
-        retrieval = await self._retrieve(question, filters, top_k, access)
-        yield retrieval
-        if not retrieval.passed_gate:
-            yield Finished(self._gated(retrieval))
-            return
+        started: float | None = None,
+    ) -> AsyncGenerator[AnswerStep]:
+        """As `ask`, step by step, with the same spans. A gated question yields no Token and
+        calls no LLM. Raises LLMError if the provider fails, possibly after some Tokens.
 
+        `budget` is shared with the request's other LLM calls; without one the request gets its
+        own. `started` is when the request began, on the `time.perf_counter` clock: the answer's
+        `first_token_ms` counts from it, so it includes whatever the caller did first (such as
+        rewriting a follow-up). Without it, it counts from this call."""
+        started = time.perf_counter() if started is None else started
+        with span("qa.ask", prompt_version=self._prompt.label, streamed=True) as current:
+            retrieval = await self._retrieve(question, filters, top_k, access)
+            yield retrieval
+            answer = self._gated(retrieval)
+            if retrieval.passed_gate:
+                async for step in self._generate_streamed(question, retrieval, budget, started):
+                    if isinstance(step, Token):
+                        yield step
+                    else:
+                        answer = step
+            _trace_answer(current, answer)
+            yield Finished(answer)
+
+    async def _generate_streamed(
+        self,
+        question: str,
+        retrieval: Retrieval,
+        budget: TokenBudget | None,
+        started: float,
+    ) -> AsyncGenerator[Token | Answer]:
+        """The model's tokens as they come, then the checked answer."""
         system, messages = self._request(question, retrieval.passages)
         generation_started = time.perf_counter()
         first_token_ms: int | None = None
         text: list[str] = []
         usage = Usage()
         stop: Stop | None = None
-        events = self._llm.stream(
-            system,
-            messages,
-            max_tokens=self._max_tokens,
-            budget=budget if budget is not None else self.new_budget(),
-        )
-        async for event in events:
-            match event:
-                case TextDelta(delta):
-                    if first_token_ms is None:
-                        first_token_ms = _elapsed_ms(started)
-                    text.append(delta)
-                    yield Token(delta)
-                case UsageEvent(reported):
-                    usage = reported
-                case Stop():
-                    stop = event
+        with span(
+            "qa.generate", prompt_version=self._prompt.label, passages=len(retrieval.passages)
+        ):
+            events = self._llm.stream(
+                system,
+                messages,
+                max_tokens=self._max_tokens,
+                budget=budget if budget is not None else self.new_budget(),
+            )
+            async for event in events:
+                match event:
+                    case TextDelta(delta):
+                        if first_token_ms is None:
+                            first_token_ms = _elapsed_ms(started)
+                        text.append(delta)
+                        yield Token(delta)
+                    case UsageEvent(reported):
+                        usage = reported
+                    case Stop():
+                        stop = event
         if stop is None:
             raise LLMError("The LLM provider ended the stream without finishing.")
         answer = self._finish(
@@ -216,7 +252,7 @@ class QAService:
             usage=usage,
             model=stop.model,
         )
-        yield Finished(replace(answer, first_token_ms=first_token_ms))
+        yield replace(answer, first_token_ms=first_token_ms)
 
     async def _ask(
         self,
@@ -255,7 +291,7 @@ class QAService:
         started = time.perf_counter()
         with span("qa.retrieve") as current:
             result = await self._retriever.retrieve(
-                question, top_k or self._top_k, filters, access=access
+                question, self.effective_top_k(top_k), filters, access=access
             )
             set_attributes(current, best_similarity=result.best_similarity)
         return Retrieval(

@@ -14,7 +14,7 @@ from groundwork.domain.models import (
 from groundwork.llm.base import Completion, LLMError, TextBlock, TextDelta, Usage
 from groundwork.llm.fake import FakeLLM, StreamTurn, as_task
 from groundwork.prompts.loader import load_prompt
-from groundwork.qa.service import Answer, AnswerEvent, Finished, QAService, Retrieval, Token
+from groundwork.qa.service import Answer, AnswerStep, Finished, QAService, Retrieval, Token
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchResult
 from groundwork.retrieval.memory_store import MemoryStore, memory_index
@@ -287,7 +287,7 @@ async def test_a_gate_refusal_records_the_prompt_version_but_no_model() -> None:
 # Streaming (#67): the same retrieval, gate and citation check as `ask`, with the tokens between.
 
 
-async def collect_stream(service: QAService, question: str = "Q?") -> list[AnswerEvent]:
+async def collect_stream(service: QAService, question: str = "Q?") -> list[AnswerStep]:
     return [event async for event in service.stream(question, access=UNRESTRICTED)]
 
 
@@ -338,7 +338,7 @@ async def test_stream_refuses_as_ask_does(text: str, refusal: str) -> None:
 async def test_stream_raises_a_failure_after_the_tokens_it_sent() -> None:
     llm = FakeLLM([StreamTurn((TextDelta("Half an"),), error=LLMError("gone"))])
     service = service_with(StubRetriever([passage(1)]), llm)
-    seen: list[AnswerEvent] = []
+    seen: list[AnswerStep] = []
 
     with pytest.raises(LLMError):
         async for event in service.stream("Q?", access=UNRESTRICTED):

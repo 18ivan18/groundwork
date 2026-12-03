@@ -620,7 +620,7 @@ answer eval on Anthropic with prompt caching is left for when a key is added.
 - **Contradicting documents:** passages carry `doc_date`; the prompt prefers the newest and says an
   older version exists; tested with the planted expense policies.
 - **Answer cache** (`qa/cache.py`): key = hash of sorted user groups, normalised question, active
-  index id and generation, prompt version and model. Only first-turn questions are cached. **No
+  index id and generation, prompt version and model (D32 adds the filters and `top_k`). Only first-turn questions are cached. **No
   semantic cache**: "R&D in 2001" and "R&D in 2026" are nearly the same vector.
 - **Query-embedding cache:** in-process LRU, keyed by model and text.
 - **Supporting-sentence highlighting** (improvement 7): deterministic first (shared numbers and word
