@@ -3,7 +3,13 @@
 import type { z } from "zod";
 
 import type {
+  AnswerEventSchema,
   AskResponseSchema,
+  ConversationSchema,
+  HighlightSchema,
+  MessageSchema,
+  RetrievalEventSchema,
+  RewriteEventSchema,
   BulkDeleteResponseSchema,
   ClientConfigSchema,
   CollectionSchema,
@@ -30,6 +36,21 @@ export type LibraryFacets = z.infer<typeof LibraryFacetsSchema>;
 export type Collection = z.infer<typeof CollectionSchema>;
 export type Passage = z.infer<typeof PassageSchema>;
 export type Source = z.infer<typeof SourceSchema>;
+export type Highlight = z.infer<typeof HighlightSchema>;
+export type Conversation = z.infer<typeof ConversationSchema>;
+export type Message = z.infer<typeof MessageSchema>;
+export type RewriteEvent = z.infer<typeof RewriteEventSchema>;
+export type RetrievalEvent = z.infer<typeof RetrievalEventSchema>;
+export type AnswerEvent = z.infer<typeof AnswerEventSchema>;
+
+/** One event of POST /api/conversations/{id}/ask/stream, in the order the server sends them. */
+export type StreamEvent =
+  | { type: "rewrite"; data: RewriteEvent }
+  | { type: "retrieval"; data: RetrievalEvent }
+  | { type: "token"; data: { text: string } }
+  | { type: "answer"; data: AnswerEvent }
+  | { type: "error"; data: { message: string } }
+  | { type: "done"; data: Record<string, never> };
 export type AskResponse = z.infer<typeof AskResponseSchema>;
 export type UploadResponse = z.infer<typeof UploadResponseSchema>;
 export type Job = z.infer<typeof JobSchema>;

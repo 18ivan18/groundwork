@@ -17,6 +17,11 @@ export const queryKeys = {
     details: () => ["documents", "detail"] as const,
     detail: (docId: string) => ["documents", "detail", docId] as const,
   },
+  conversations: {
+    all: () => ["conversations"] as const,
+    list: () => ["conversations", "list"] as const,
+    messages: (conversationId: string) => ["conversations", "messages", conversationId] as const,
+  },
   jobs: {
     all: () => ["jobs"] as const,
     lists: () => ["jobs", "list"] as const,

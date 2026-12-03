@@ -1,0 +1,351 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import type { Conversation, Message } from "@/api/types";
+import { json, liveStream, mockApi, requestsTo, type FakeRequest } from "@/test/api";
+import {
+  asPassage,
+  makeAnswerEvent,
+  makeConversation,
+  makeMessage,
+  makeNorthwindSource,
+} from "@/test/fixtures";
+import { renderApp } from "@/test/renderApp";
+
+// Fictional Northwind conversations (the one corpus allowed invented content).
+const CONVERSATIONS: Record<string, Conversation[]> = {
+  alice: [
+    makeConversation(),
+    makeConversation({ id: "c-2", title: "On-call escalation steps" }),
+  ],
+  hana: [makeConversation({ id: "h-1", title: "Parental leave" })],
+};
+
+const HISTORY: Message[] = [
+  makeMessage({ id: 1, content: "How much can I spend on a hotel night?" }),
+  makeMessage({
+    id: 2,
+    role: "assistant",
+    content: "Up to 150 EUR a night [1].",
+    sources: [makeNorthwindSource(1)],
+  }),
+];
+
+const FOLLOW_UP = "And in London?";
+const REWRITTEN = "What is the hotel limit per night in London?";
+
+function chatApi(extra: Record<string, unknown> = {}) {
+  return mockApi({
+    "GET /api/conversations": ({ user }: FakeRequest) => CONVERSATIONS[user] ?? [],
+    "GET /api/conversations/c-1/messages": HISTORY,
+    "GET /api/conversations/c-2/messages": [],
+    "GET /api/library/facets": {
+      collections: ["engineering", "northwind"],
+      doc_types: [],
+      formats: [],
+      access_groups: [],
+      owners: [],
+    },
+    ...extra,
+  });
+}
+
+/** A fake stream endpoint for c-1 whose events the test sends one by one. */
+function streamApi() {
+  const stream = liveStream();
+  const fetchMock = chatApi({ "POST /api/conversations/c-1/ask/stream": () => stream.response });
+  return { stream, fetchMock };
+}
+
+async function openConversation(title: string) {
+  const list = await screen.findByRole("navigation", { name: "Conversations" });
+  fireEvent.click(await within(list).findByRole("button", { name: new RegExp(title) }));
+}
+
+async function ask(question: string) {
+  fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
+    target: { value: question },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+}
+
+/** Send events on the stream and let the screen render them. */
+async function send(stream: ReturnType<typeof liveStream>, event: string, data: unknown = {}) {
+  await act(async () => {
+    stream.send(event, data);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function sourcesPanel() {
+  return screen.getByRole("complementary", { name: "Sources" });
+}
+
+describe("chat: conversation list", () => {
+  it("lists the user's conversations and loads one's messages when selected", async () => {
+    const fetchMock = chatApi();
+    await renderApp("/chat");
+
+    const list = await screen.findByRole("navigation", { name: "Conversations" });
+    expect(await within(list).findByText("Hotel limits on business trips")).toBeTruthy();
+    expect(within(list).getByText("On-call escalation steps")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "New chat", level: 1 })).toBeTruthy();
+
+    await openConversation("Hotel limits");
+
+    expect(await screen.findByText("How much can I spend on a hotel night?")).toBeTruthy();
+    const answer = screen.getByRole("article", { name: "Answer" });
+    expect(within(answer).getByText(/Up to 150 EUR a night/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Hotel limits on business trips" })).toBeTruthy();
+    expect(within(list).getByRole("button", { current: true }).textContent).toContain("Hotel");
+    expect(within(sourcesPanel()).getByText("Expense policy · 2026-03-01")).toBeTruthy();
+    expect(requestsTo(fetchMock, "/api/conversations/c-1/messages")).toHaveLength(1);
+
+    fireEvent.click(within(list).getByRole("button", { name: "New chat" }));
+
+    expect(screen.queryByText("How much can I spend on a hotel night?")).toBeNull();
+    expect(screen.getByRole("heading", { name: "New chat", level: 1 })).toBeTruthy();
+  });
+
+  it("filters the list by title", async () => {
+    chatApi();
+    await renderApp("/chat");
+    const list = await screen.findByRole("navigation", { name: "Conversations" });
+    await within(list).findByText("On-call escalation steps");
+
+    fireEvent.change(within(list).getByRole("searchbox", { name: "Search conversations" }), {
+      target: { value: "on-call" },
+    });
+
+    expect(within(list).queryByText("Hotel limits on business trips")).toBeNull();
+    expect(within(list).getByText("On-call escalation steps")).toBeTruthy();
+  });
+
+  it("shows a saved answer whose sources were not kept, and a saved refusal", async () => {
+    chatApi({
+      "GET /api/conversations/c-2/messages": [
+        makeMessage({ id: 5, content: "Who approves trips?", rewrite: "Who approves business trips?" }),
+        makeMessage({ id: 6, role: "assistant", content: "Your manager [1].", sources: null }),
+        makeMessage({ id: 7, content: "Is there a ski allowance?" }),
+        makeMessage({ id: 8, role: "assistant", content: "", refusal: "Nothing covers this." }),
+      ],
+    });
+    await renderApp("/chat");
+
+    await openConversation("On-call");
+
+    // Without its source, [1] stays plain text rather than a link to nowhere.
+    expect(await screen.findByText("Your manager [1].")).toBeTruthy();
+    expect(screen.getByText("Searched as: “Who approves business trips?”")).toBeTruthy();
+    const refusal = screen.getByRole("article", { name: "No answer" });
+    expect(within(refusal).getByText("Nothing covers this.")).toBeTruthy();
+  });
+
+  it("says a conversation is not found, the same as another user's", async () => {
+    chatApi({
+      "GET /api/conversations/c-2/messages": json(
+        { detail: "Conversation not found." },
+        { status: 404 },
+      ),
+    });
+    await renderApp("/chat");
+
+    await openConversation("On-call");
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Conversation not found");
+  });
+
+  it("loads the new user's conversations after switching user", async () => {
+    const fetchMock = chatApi();
+    await renderApp("/chat");
+    const list = await screen.findByRole("navigation", { name: "Conversations" });
+    await within(list).findByText("Hotel limits on business trips");
+
+    const trigger = await screen.findByRole("button", { name: /^Switch user:/ });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Hana/ }));
+
+    const hanaList = await screen.findByRole("navigation", { name: "Conversations" });
+    expect(await within(hanaList).findByText("Parental leave")).toBeTruthy();
+    expect(screen.queryByText("Hotel limits on business trips")).toBeNull();
+    expect(requestsTo(fetchMock, "/api/conversations").map((request) => request.user)).toEqual([
+      "alice",
+      "hana",
+    ]);
+  });
+});
+
+describe("chat: asking", () => {
+  it("shows the rewrite, streams a preview, then replaces it with the checked answer", async () => {
+    const { stream, fetchMock } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+    await screen.findByRole("option", { name: "northwind" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Search in" }), {
+      target: { value: "northwind" },
+    });
+
+    await ask(FOLLOW_UP);
+
+    expect(screen.getByText(FOLLOW_UP)).toBeTruthy();
+    expect(screen.getByText("Searching your documents…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    const [request] = fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/stream"));
+    expect(JSON.parse(String(request[1]?.body))).toEqual({
+      question: FOLLOW_UP,
+      filters: { collections: ["northwind"] },
+    });
+
+    await send(stream, "rewrite", { question: FOLLOW_UP, rewritten: REWRITTEN });
+    expect(screen.getByText(`Searched as: “${REWRITTEN}”`)).toBeTruthy();
+
+    const source = makeNorthwindSource(1, {
+      excerpt: "London is on the high-cost list. The limit there is 220 EUR per night.",
+      highlights: [{ start: 33, end: 70 }],
+    });
+    await send(stream, "retrieval", { passages: [asPassage(source)], gate: "passed", cached: false });
+    await send(stream, "token", { text: "London is on the " });
+    await send(stream, "token", { text: "high-cost list [1]" });
+
+    const preview = screen.getByRole("article", { name: "Answer, streaming" });
+    expect(preview.textContent).toContain("London is on the high-cost list");
+    expect(within(preview).queryByRole("link")).toBeNull();
+
+    await send(
+      stream,
+      "answer",
+      makeAnswerEvent({
+        answer: "The limit in London is 220 EUR per night [1].",
+        sources: [source],
+        retrieved: [asPassage(source)],
+        rewrite: REWRITTEN,
+      }),
+    );
+    await send(stream, "done");
+
+    expect(screen.queryByRole("article", { name: "Answer, streaming" })).toBeNull();
+    expect(screen.queryByText(/high-cost list \[1\]/)).toBeNull();
+    const answers = screen.getAllByRole("article", { name: "Answer" });
+    const latest = answers[answers.length - 1];
+    expect(latest.textContent).toContain("The limit in London is 220 EUR per night");
+    expect(within(latest).getByRole("link", { name: "Source 1" })).toBeTruthy();
+    expect(within(latest).getByText("1 citation checked")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Ask" })).toBeTruthy();
+    // The panel shows the newest answer's source, with its supporting sentence marked.
+    const mark = sourcesPanel().querySelector("mark");
+    expect(mark?.textContent).toBe("The limit there is 220 EUR per night.");
+  });
+
+  it("starts a conversation on the first question and refreshes the list", async () => {
+    const stream = liveStream();
+    let created = false;
+    const fetchMock = chatApi({
+      "GET /api/conversations": () =>
+        created ? [makeConversation({ id: "new-1", title: "Who approves trips?" })] : [],
+      "POST /api/conversations": () => {
+        created = true;
+        return json(makeConversation({ id: "new-1", title: "Who approves trips?" }), {
+          status: 201,
+        });
+      },
+      "POST /api/conversations/new-1/ask/stream": () => stream.response,
+    });
+    await renderApp("/chat");
+    await screen.findByText(/No conversations yet/);
+
+    await ask("Who approves trips?");
+    await send(stream, "retrieval", { passages: [], gate: "passed", cached: false });
+    await send(stream, "answer", makeAnswerEvent({ answer: "Your manager [1]." }));
+    await send(stream, "done");
+
+    const [creation] = fetchMock.mock.calls.filter(
+      ([input, init]) => String(input) === "/api/conversations" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(creation[1]?.body))).toEqual({ title: "Who approves trips?" });
+    const list = screen.getByRole("navigation", { name: "Conversations" });
+    expect(await within(list).findByRole("button", { current: true })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Who approves trips?", level: 1 })).toBeTruthy();
+  });
+
+  it("drops the preview and shows the error when the stream fails mid-answer", async () => {
+    const { stream } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+
+    await ask(FOLLOW_UP);
+    await send(stream, "retrieval", { passages: [], gate: "passed", cached: false });
+    await send(stream, "token", { text: "London is" });
+    expect(screen.getByText(/London is/)).toBeTruthy();
+    await send(stream, "error", { message: "The model provider is having problems." });
+    await send(stream, "done");
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("The answer was interrupted.");
+    expect(alert.textContent).toContain("The model provider is having problems.");
+    expect(screen.queryByText(/London is/)).toBeNull();
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows a gate refusal with the closest passages, and never a preview", async () => {
+    const { stream } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+    const closest = asPassage(makeNorthwindSource(3, { title: "On-call handbook" }));
+
+    await ask("What is the ski allowance?");
+    await send(stream, "retrieval", { passages: [closest], gate: "refused", cached: false });
+    expect(screen.queryByRole("article", { name: "Answer, streaming" })).toBeNull();
+    await send(
+      stream,
+      "answer",
+      makeAnswerEvent({
+        answer: "",
+        insufficient_evidence: true,
+        refusal: "The documents you can see don't cover this question.",
+        sources: [],
+        retrieved: [closest],
+      }),
+    );
+    await send(stream, "done");
+
+    const refusal = screen.getByRole("article", { name: "No answer" });
+    expect(within(refusal).getByText("No answer")).toBeTruthy();
+    const passages = within(refusal).getByRole("list", { name: "Closest passages" });
+    expect(within(passages).getByText("On-call handbook · Travel › Accommodation")).toBeTruthy();
+  });
+
+  it("scrolls to and highlights the source a citation chip points to", async () => {
+    chatApi({
+      "GET /api/conversations/c-1/messages": [
+        HISTORY[0],
+        { ...HISTORY[1], content: "Up to 150 EUR [1], with approval above it [2].", sources: [
+          makeNorthwindSource(1),
+          makeNorthwindSource(2),
+        ] },
+      ],
+    });
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+
+    fireEvent.click(await screen.findByRole("link", { name: "Source 2" }));
+
+    const card = document.getElementById("src-2") as HTMLElement;
+    await waitFor(() => expect(card.getAttribute("data-highlighted")).toBe("true"));
+    expect(document.activeElement).toBe(card);
+    expect(document.getElementById("src-1")?.getAttribute("data-highlighted")).toBe("false");
+  });
+
+  it("asks for a question of at least three characters", async () => {
+    const fetchMock = chatApi();
+    await renderApp("/chat");
+
+    await ask("hi");
+
+    expect(screen.getByRole("alert").textContent).toContain("at least 3 characters");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+});
