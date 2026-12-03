@@ -1,118 +1,228 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { ApiError, askQuestion, listDocuments } from "@/api/client";
+import { getLibraryFacets, isNotFoundError } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import { AnswerView } from "@/components/AnswerView";
-import { CompactAskForm, HomeAskForm } from "@/components/AskForm";
-import { AnswerSkeleton, AskError } from "@/components/AskStatus";
-import { ExampleQuestions } from "@/components/ExampleQuestions";
-import { NoEvidenceCard } from "@/components/NoEvidenceCard";
-import { ALL_DOCUMENTS, buildScopes, type Scope } from "@/lib/scopes";
+import type { AskFilters } from "@/api/types";
+import { NativeSelect } from "@/components/NativeSelect";
+import { SectionLabel } from "@/components/SectionLabel";
+import { SEARCH_INPUT_PROPS } from "@/components/shell/useSlashToSearch";
+import { SourceCard, sourceElementId } from "@/components/SourceCard";
+import { ErrorBanner } from "@/components/states/ErrorBanner";
+import { LoadingLines } from "@/components/states/Loading";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
-/** What was asked, kept apart from the form, whose text can change while an answer is on screen. */
-interface Asked {
-  question: string;
-  scope: Scope;
+import { ConversationList, UNTITLED } from "./ConversationList";
+import { TurnView } from "./TurnView";
+import type { Turn } from "./turns";
+import { useChat, useConversations } from "./useChat";
+
+const MIN_LENGTH = 3;
+const MAX_LENGTH = 1000;
+const HIGHLIGHT_MS = 2000;
+const ALL_COLLECTIONS = "";
+
+interface Selection {
+  turnKey: string;
+  sourceId: number;
+  /** A new click on the same chip scrolls and highlights again. */
+  at: number;
 }
 
-// The scope picker offers the collections of the documents the user can see.
-const SCOPE_PARAMS = { limit: 500 };
-
-/** Today's ask screen, unchanged; M5 replaces it with the streaming chat (01-chat.html). */
+/** The chat (01-chat.html): conversations, the thread with its streamed answers, and sources. */
 export function ChatPage() {
-  const navigate = useNavigate();
-  const documents = useQuery({
-    queryKey: queryKeys.documents.list(SCOPE_PARAMS),
-    queryFn: () => listDocuments(SCOPE_PARAMS),
-  });
-  const ask = useMutation({ mutationFn: askQuestion });
-
+  const chat = useChat();
+  const conversations = useConversations();
+  const facets = useQuery({ queryKey: queryKeys.libraryFacets(), queryFn: getLibraryFacets });
+  const [collection, setCollection] = useState(ALL_COLLECTIONS);
   const [question, setQuestion] = useState("");
-  const [scopeValue, setScopeValue] = useState(ALL_DOCUMENTS.value);
-  const [asked, setAsked] = useState<Asked | null>(null);
+  const [tooShort, setTooShort] = useState(false);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [highlighted, setHighlighted] = useState<number | null>(null);
+  const threadEnd = useRef<HTMLDivElement>(null);
 
-  const scopes = buildScopes(documents.data?.items ?? []);
-  const scope = scopes.find((candidate) => candidate.value === scopeValue) ?? ALL_DOCUMENTS;
+  const { turns } = chat;
+  // The sources shown are those of the answer whose chip was clicked, else of the latest answer.
+  const activeTurn: Turn | undefined =
+    turns.find((turn) => turn.key === selection?.turnKey) ??
+    turns.findLast((turn) => turn.sources.length > 0);
 
-  function submit(text: string, chosen: Scope) {
-    const trimmed = text.trim();
-    setQuestion(trimmed);
-    setAsked({ question: trimmed, scope: chosen });
-    ask.mutate({ question: trimmed, filters: chosen.filters });
+  // A chip scrolls to its source card and highlights it for a moment.
+  useEffect(() => {
+    if (!selection) return;
+    const card = document.getElementById(sourceElementId(selection.sourceId));
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    card?.scrollIntoView?.({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
+    card?.focus({ preventScroll: true });
+    setHighlighted(selection.sourceId);
+    const timer = setTimeout(() => setHighlighted(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [selection]);
+
+  // A new question, or a newly opened conversation, scrolls the thread to the bottom.
+  useEffect(() => {
+    threadEnd.current?.scrollIntoView?.({ block: "end" });
+  }, [turns.length]);
+
+  const title = chat.conversationId
+    ? (conversations.data?.find((conversation) => conversation.id === chat.conversationId)?.title ??
+      UNTITLED)
+    : "New chat";
+
+  function filters(): AskFilters | undefined {
+    return collection === ALL_COLLECTIONS ? undefined : { collections: [collection] };
   }
 
-  function backToForm(text: string) {
-    ask.reset();
-    setAsked(null);
-    setQuestion(text);
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (chat.asking) {
+      chat.stop();
+      return;
+    }
+    const text = question.trim();
+    setTooShort(text.length < MIN_LENGTH);
+    if (text.length < MIN_LENGTH) return;
+    setQuestion("");
+    void chat.ask(text, filters());
   }
 
-  const errorMessage =
-    ask.error instanceof ApiError ? ask.error.message : "Something went wrong. Please try again.";
+  function open(id: string | null) {
+    setSelection(null);
+    chat.open(id);
+  }
 
   return (
-    <>
-      {asked === null ? (
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-10 pt-7">
-          <div className="flex flex-col gap-2">
-            <h1 className="text-[30px] leading-[1.2] font-semibold">
-              Ask about the indexed filings
-            </h1>
-            <p className="text-base leading-[1.55] text-muted-foreground">
-              Answers are written only from the documents in your library, with numbered citations
-              you can open and check.
-            </p>
+    // Fills the page edge to edge, undoing the main area's padding (.chat in the mockup).
+    <div className="-mx-7 -mt-6 -mb-8 flex h-[calc(100dvh-61px)] min-h-[480px]">
+      <ConversationList selectedId={chat.conversationId} onSelect={open} />
+      <section aria-label="Thread" className="flex min-w-0 flex-auto flex-col">
+        <div className="flex min-h-0 flex-auto flex-col gap-[18px] overflow-y-auto px-7 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-lg font-semibold">{title}</h1>
+            <div className="flex items-center gap-2">
+              <Label htmlFor="collection" className="font-normal text-muted-foreground">
+                Search in
+              </Label>
+              <NativeSelect
+                id="collection"
+                value={collection}
+                onChange={(event) => setCollection(event.target.value)}
+              >
+                <option value={ALL_COLLECTIONS}>All collections</option>
+                {(facets.data?.collections ?? []).map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
           </div>
-          <HomeAskForm
-            question={question}
-            onQuestionChange={setQuestion}
-            onSubmit={() => submit(question, scope)}
-            isPending={ask.isPending}
-            scopes={scopes}
-            scopeValue={scope.value}
-            onScopeChange={setScopeValue}
-          />
-          {(documents.data?.total ?? 0) > 0 && (
-            <ExampleQuestions onPick={(example) => submit(example, ALL_DOCUMENTS)} />
+          {chat.messages.isPending && chat.conversationId !== null && (
+            <LoadingLines lines={4} label="Loading messages" />
           )}
+          {chat.messages.isError &&
+            (isNotFoundError(chat.messages.error) ? (
+              <p role="alert" className="text-muted-foreground">
+                Conversation not found. It may have been deleted, or the link may be wrong.
+              </p>
+            ) : (
+              <ErrorBanner error={chat.messages.error} onRetry={() => void chat.messages.refetch()} />
+            ))}
+          {turns.length === 0 && !chat.messages.isFetching && !chat.messages.isError && (
+            <div className="flex flex-col gap-1.5 pt-6">
+              <h2 className="text-base font-semibold">Ask about your documents</h2>
+              <p className="text-muted-foreground">
+                Answers are written only from the documents you can see, with numbered citations
+                you can open and check. Follow-up questions keep the conversation's context.
+              </p>
+            </div>
+          )}
+          {turns.map((turn) => (
+            <TurnView
+              key={turn.key}
+              turn={turn}
+              onSelectSource={(turnKey, sourceId) =>
+                setSelection({ turnKey, sourceId, at: Date.now() })
+              }
+              onRetry={(failed) => void chat.ask(failed.question, failed.filters)}
+            />
+          ))}
+          <div ref={threadEnd} />
         </div>
+        <form
+          aria-label="Ask a question"
+          onSubmit={submit}
+          className="flex flex-col gap-1.5 border-t bg-card px-7 py-3.5"
+        >
+          <div className="flex gap-2">
+            <Label htmlFor="question" className="sr-only">
+              Question
+            </Label>
+            <Input
+              id="question"
+              {...SEARCH_INPUT_PROPS}
+              autoComplete="off"
+              maxLength={MAX_LENGTH}
+              value={question}
+              onChange={(event) => setQuestion(event.target.value)}
+              placeholder={
+                turns.length > 0 ? "Ask a follow-up, or press / to focus" : "Ask a question"
+              }
+              className="h-11 min-w-0 flex-auto text-[15px] md:text-[15px]"
+            />
+            <Button
+              type="submit"
+              variant={chat.asking ? "outline" : "default"}
+              className="h-11 px-6 text-[15px] font-semibold"
+            >
+              {chat.asking ? "Stop" : "Ask"}
+            </Button>
+          </div>
+          {tooShort && (
+            <p role="alert" className="text-sm text-error-fg">
+              Please enter a question of at least {MIN_LENGTH} characters.
+            </p>
+          )}
+        </form>
+      </section>
+      <SourcesPanel turn={activeTurn} highlighted={highlighted} />
+    </div>
+  );
+}
+
+function SourcesPanel({ turn, highlighted }: { turn: Turn | undefined; highlighted: number | null }) {
+  const sources = turn?.sources ?? [];
+  return (
+    <aside
+      aria-labelledby="sources-title"
+      className="flex w-[360px] flex-none flex-col gap-3 overflow-y-auto border-l bg-background p-4"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <SectionLabel id="sources-title">Sources</SectionLabel>
+        {turn && turn.retrieved.length > 0 && (
+          <span className="text-xs text-muted-foreground">
+            {sources.length} cited of {turn.retrieved.length} retrieved
+          </span>
+        )}
+      </div>
+      {sources.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">
+          The passages an answer cites appear here, with the supporting sentences marked.
+        </p>
       ) : (
-        <>
-          <CompactAskForm
-            question={question}
-            onQuestionChange={setQuestion}
-            onSubmit={() => submit(question, asked.scope)}
-            isPending={ask.isPending}
-            onNewQuestion={() => backToForm("")}
-          />
-          {ask.isPending && <AnswerSkeleton />}
-          {ask.isError && (
-            <AskError message={errorMessage} onRetry={() => submit(asked.question, asked.scope)} />
-          )}
-          {ask.data?.insufficient_evidence === true && (
-            <NoEvidenceCard
-              retrieved={ask.data.retrieved}
-              onUpload={() => void navigate({ to: "/library" })}
-              onRephrase={() => backToForm(asked.question)}
+        <ol className="flex flex-col gap-3">
+          {sources.map((source) => (
+            <SourceCard
+              key={`${turn?.key}-${source.id}`}
+              source={source}
+              highlighted={highlighted === source.id}
+              showDetails={false}
             />
-          )}
-          {ask.data?.insufficient_evidence === false && (
-            <AnswerView
-              // A new answer starts with its details hidden and nothing highlighted.
-              key={ask.submittedAt}
-              question={asked.question}
-              scopeLabel={asked.scope.label}
-              response={ask.data}
-            />
-          )}
-        </>
+          ))}
+        </ol>
       )}
-      <p className="mt-auto text-xs leading-normal text-muted-foreground">
-        Answers come only from indexed documents and may be incomplete. Always check the cited
-        passages. Not investment advice.
-      </p>
-    </>
+    </aside>
   );
 }

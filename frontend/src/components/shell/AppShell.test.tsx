@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { mockApi } from "@/test/api";
 import { renderApp } from "@/test/renderApp";
 
-const CHAT_API = { "GET /api/documents": [] };
+const CHAT_API = { "GET /api/conversations": [] };
 
 async function nav() {
   return screen.findByRole("navigation", { name: "Main" });
@@ -76,14 +76,13 @@ describe("app shell", () => {
     mockApi(CHAT_API);
     await renderApp("/chat");
     await nav();
-    const search = document.createElement("input");
-    search.setAttribute("data-search-input", "");
-    document.querySelector("main")?.append(search);
+    // The chat's question box is its search input.
+    const search = screen.getByRole("textbox", { name: "Question" });
 
     fireEvent.keyDown(document.body, { key: "/" });
     expect(document.activeElement).toBe(search);
 
-    const other = screen.getByRole("textbox", { name: /question/i });
+    const other = screen.getByRole("searchbox", { name: "Search conversations" });
     other.focus();
     fireEvent.keyDown(other, { key: "/" });
     expect(document.activeElement).toBe(other);
