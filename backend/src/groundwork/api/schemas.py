@@ -5,6 +5,7 @@ The examples use an invented company, because they appear in the public API docs
 
 from datetime import date, datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
@@ -377,3 +378,63 @@ class BulkDeleteResponse(BaseModel):
     not_found: list[str] = Field(
         description="Ids that are not documents this user may delete. Nothing says which."
     )
+
+
+class ConversationCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"examples": [{"title": "Travel expenses"}]}
+    )
+
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = Field(
+        default=None,
+        description="The name to show in the conversation list. Blank or left out: none yet.",
+    )
+
+
+class ConversationResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "5f0c6f1e-8a4b-4c1d-9a51-3c7f2b1d9e10",
+                    "title": "Travel expenses",
+                    "created_at": "2025-11-01T09:30:00Z",
+                }
+            ]
+        }
+    )
+
+    id: UUID = Field(description="The conversation's ID, for its messages and questions.")
+    title: str | None = Field(description="The name to show; null until it has one.")
+    created_at: datetime = Field(description="When it was started.")
+
+
+class MessageResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": 12,
+                    "role": "assistant",
+                    "content": "ACME Corp sells its anvils to blacksmiths [1].",
+                    "rewrite": "Who buys ACME Corp's anvils?",
+                    "sources": [{"id": 1, **_EXAMPLE_PASSAGE}],
+                    "refusal": None,
+                    "created_at": "2025-11-01T09:30:04Z",
+                }
+            ]
+        }
+    )
+
+    id: int = Field(description="The message's ID; later messages have larger ones.")
+    role: Literal["user", "assistant"] = Field(description="Who wrote it.")
+    content: str = Field(description="The question, or the answer.")
+    rewrite: str | None = Field(
+        description="The standalone question a follow-up was rewritten to before searching; "
+        "null when it was not rewritten."
+    )
+    sources: list[SourceResponse] | None = Field(
+        description="The passages an answer cites, as they were when it was written."
+    )
+    refusal: str | None = Field(description="Why no answer was written, when none was.")
+    created_at: datetime = Field(description="When it was stored.")

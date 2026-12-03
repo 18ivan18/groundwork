@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from groundwork.api import (
     routes_ask,
     routes_config,
+    routes_conversations,
     routes_documents,
     routes_health,
     routes_jobs,
@@ -40,6 +41,7 @@ from groundwork.ingestion.pg_jobs import PgJobQueue
 from groundwork.llm.base import LLMError
 from groundwork.llm.routing import LLMRouter
 from groundwork.observability.tracing import configure_tracing, request_id, set_attributes, span
+from groundwork.qa.conversations import ConversationStore
 from groundwork.retrieval.embedder import Embedder
 from groundwork.retrieval.pgvector_store import PgVectorStore
 from groundwork.retrieval.store import ChunkStore
@@ -75,7 +77,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await sync_users(pool, app.state.users)
             index = await app_index(pool, settings, embedder.dimension)
             app.state.container = Container(
-                settings, PgVectorStore(pool, index), app.state.users, PgJobQueue(pool)
+                settings,
+                PgVectorStore(pool, index),
+                app.state.users,
+                PgJobQueue(pool),
+                ConversationStore(pool),
             )
         container: Container = app.state.container
         # What a process that died before publishing wrote, in every index: a sync also takes
@@ -154,6 +160,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
         version="0.1.0",
         openapi_tags=[
             {"name": "questions", "description": "Ask questions of the library."},
+            {"name": "conversations", "description": "Chats: questions with their history."},
             {"name": "documents", "description": "List the library and add to it."},
             {"name": "jobs", "description": "Ingestion jobs: progress, retry and cancel."},
             {"name": "health", "description": "Service status."},
@@ -192,7 +199,14 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     unauthenticated: dict[int | str, dict[str, Any]] = {
         401: {"model": ErrorResponse, "description": "No `X-User` header, or an unknown user."}
     }
-    for module in (routes_config, routes_ask, routes_documents, routes_library, routes_jobs):
+    for module in (
+        routes_config,
+        routes_ask,
+        routes_conversations,
+        routes_documents,
+        routes_library,
+        routes_jobs,
+    ):
         app.include_router(
             module.router, prefix="/api", dependencies=authenticated, responses=unauthenticated
         )

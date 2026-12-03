@@ -16,10 +16,11 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from groundwork.db.pool import Pool, open_pool
 from groundwork.retrieval.indexes import HNSW_INDEX_PREFIX
 
-# The tables to truncate, with those that refer to them, for a database with no documents or
-# indexes. The answer cache too: its keys name index ids and generations, which a new index in an
-# emptied database can reach again.
-EMPTIED_TABLES = "indexes, documents, collections, users, answer_cache"
+# The tables to truncate, with those that refer to them, for a database with no documents,
+# indexes or conversations. Conversations name their user without a foreign key, so they are
+# listed themselves. The answer cache too: its keys name index ids and generations, which a new
+# index in an emptied database can reach again.
+EMPTIED_TABLES = "indexes, documents, collections, users, conversations, answer_cache"
 
 
 class WrongDatabaseError(RuntimeError):

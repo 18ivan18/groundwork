@@ -14,6 +14,7 @@ from groundwork.ingestion.uploads import UploadService
 from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
 from groundwork.prompts.loader import load_prompt
+from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import (
     CachingEmbedder,
@@ -49,6 +50,8 @@ class Container:
     users: Mapping[str, User]
     # Postgres's in the app; tests without a database get one in memory.
     jobs: JobQueue = field(default_factory=MemoryJobQueue)
+    # Postgres only: None in tests without a database, where the conversation routes answer 503.
+    conversations: ConversationStore | None = None
 
 
 @dataclass(frozen=True)
