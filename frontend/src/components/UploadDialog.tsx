@@ -3,6 +3,7 @@ import { FileUp, X } from "lucide-react";
 import { useRef, useState, type DragEvent } from "react";
 
 import { getConfig } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import type { UploadTags } from "@/api/types";
 import { UploadQueueItem } from "@/components/UploadQueueItem";
 import { Button } from "@/components/ui/button";
@@ -42,7 +43,7 @@ export function UploadDialog({ open, onOpenChange, queue }: UploadDialogProps) {
   const [tags, setTags] = useState<UploadTags>({ collection: "uploads", doc_type: "", doc_date: "" });
   // The server's limits only change on a restart. Until they load, any file can be picked: the
   // upload endpoint checks the same limits itself.
-  const config = useQuery({ queryKey: ["config"], queryFn: getConfig, staleTime: Infinity });
+  const config = useQuery({ queryKey: queryKeys.config(), queryFn: getConfig, staleTime: Infinity });
   // Radix only returns focus to a DialogTrigger, and this dialog opens from more than one place.
   const opener = useRef<HTMLElement | null>(null);
   const readyCount = queue.rows.filter((row) => row.view.kind === "ready").length;

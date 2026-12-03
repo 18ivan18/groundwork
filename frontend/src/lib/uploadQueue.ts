@@ -1,4 +1,7 @@
-import type { Job, JobStatus } from "@/api/types";
+import type { Job as JobResponse, JobStatus } from "@/api/types";
+
+/** The parts of a job the queue reads. */
+type Job = Pick<JobResponse, "status" | "progress" | "error" | "chunks">;
 
 /** Where a file is on this side of the API. Once submitted, its job takes over. */
 export interface QueueItem {

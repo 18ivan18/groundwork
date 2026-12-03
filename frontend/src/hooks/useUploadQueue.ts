@@ -2,6 +2,7 @@ import { useMutation, useQueries, useQueryClient, type Query } from "@tanstack/r
 import { useReducer } from "react";
 
 import { ApiError, getJob, uploadDocument } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import type { Job, UploadTags } from "@/api/types";
 import {
   describeItem,
@@ -32,11 +33,11 @@ export function useUploadQueue() {
   const jobIds = items.flatMap((item) => (item.jobId ? [item.jobId] : []));
   const jobQueries = useQueries({
     queries: jobIds.map((jobId) => ({
-      queryKey: ["job", jobId],
+      queryKey: queryKeys.jobs.detail(jobId),
       queryFn: async () => {
         const job = await getJob(jobId);
         if (job.status === "indexed") {
-          await queryClient.invalidateQueries({ queryKey: ["documents"] });
+          await queryClient.invalidateQueries({ queryKey: queryKeys.documents.all() });
         }
         return job;
       },

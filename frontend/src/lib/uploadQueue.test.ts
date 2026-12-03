@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import type { Job } from "@/api/types";
-
 import { describeItem, isJobActive, queueReducer, type QueueItem } from "./uploadQueue";
 
 const FILE = new File(["text"], "notes.txt", { lastModified: 1 });
@@ -10,6 +8,8 @@ const OTHER = new File(["other text"], "other.txt", { lastModified: 2 });
 function added(): QueueItem[] {
   return queueReducer([], { type: "add", files: [FILE] });
 }
+
+type Job = NonNullable<Parameters<typeof describeItem>[1]>;
 
 function job(overrides: Partial<Job>): Job {
   return { status: "queued", progress: 0, error: null, chunks: null, ...overrides };

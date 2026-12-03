@@ -1,16 +1,14 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { ApiError, askQuestion, getDocuments, getHealth } from "@/api/client";
+import { ApiError, askQuestion, listDocuments } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import { AnswerView } from "@/components/AnswerView";
-import { AppShell } from "@/components/AppShell";
 import { CompactAskForm, HomeAskForm } from "@/components/AskForm";
 import { AnswerSkeleton, AskError } from "@/components/AskStatus";
-import { DocumentLibrary } from "@/components/DocumentLibrary";
 import { ExampleQuestions } from "@/components/ExampleQuestions";
 import { NoEvidenceCard } from "@/components/NoEvidenceCard";
-import { UploadDialog } from "@/components/UploadDialog";
-import { useUploadQueue } from "@/hooks/useUploadQueue";
 import { ALL_DOCUMENTS, buildScopes, type Scope } from "@/lib/scopes";
 
 /** What was asked, kept apart from the form, whose text can change while an answer is on screen. */
@@ -19,18 +17,23 @@ interface Asked {
   scope: Scope;
 }
 
-export default function App() {
-  const health = useQuery({ queryKey: ["health"], queryFn: getHealth });
-  const documents = useQuery({ queryKey: ["documents"], queryFn: getDocuments });
+// The scope picker offers the collections of the documents the user can see.
+const SCOPE_PARAMS = { limit: 500 };
+
+/** Today's ask screen, unchanged; M5 replaces it with the streaming chat (01-chat.html). */
+export function ChatPage() {
+  const navigate = useNavigate();
+  const documents = useQuery({
+    queryKey: queryKeys.documents.list(SCOPE_PARAMS),
+    queryFn: () => listDocuments(SCOPE_PARAMS),
+  });
   const ask = useMutation({ mutationFn: askQuestion });
-  const queue = useUploadQueue();
 
   const [question, setQuestion] = useState("");
   const [scopeValue, setScopeValue] = useState(ALL_DOCUMENTS.value);
   const [asked, setAsked] = useState<Asked | null>(null);
-  const [uploadOpen, setUploadOpen] = useState(false);
 
-  const scopes = buildScopes(documents.data ?? []);
+  const scopes = buildScopes(documents.data?.items ?? []);
   const scope = scopes.find((candidate) => candidate.value === scopeValue) ?? ALL_DOCUMENTS;
 
   function submit(text: string, chosen: Scope) {
@@ -50,17 +53,7 @@ export default function App() {
     ask.error instanceof ApiError ? ask.error.message : "Something went wrong. Please try again.";
 
   return (
-    <AppShell
-      llmProvider={health.data?.llm_provider}
-      onHome={() => backToForm("")}
-      sidebar={
-        <DocumentLibrary
-          documents={documents.data}
-          isError={documents.isError}
-          onUpload={() => setUploadOpen(true)}
-        />
-      }
-    >
+    <>
       {asked === null ? (
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-10 pt-7">
           <div className="flex flex-col gap-2">
@@ -81,7 +74,7 @@ export default function App() {
             scopeValue={scope.value}
             onScopeChange={setScopeValue}
           />
-          {(documents.data?.length ?? 0) > 0 && (
+          {(documents.data?.total ?? 0) > 0 && (
             <ExampleQuestions onPick={(example) => submit(example, ALL_DOCUMENTS)} />
           )}
         </div>
@@ -101,7 +94,7 @@ export default function App() {
           {ask.data?.insufficient_evidence === true && (
             <NoEvidenceCard
               retrieved={ask.data.retrieved}
-              onUpload={() => setUploadOpen(true)}
+              onUpload={() => void navigate({ to: "/library" })}
               onRephrase={() => backToForm(asked.question)}
             />
           )}
@@ -116,7 +109,10 @@ export default function App() {
           )}
         </>
       )}
-      <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} queue={queue} />
-    </AppShell>
+      <p className="mt-auto text-xs leading-normal text-muted-foreground">
+        Answers come only from indexed documents and may be incomplete. Always check the cited
+        passages. Not investment advice.
+      </p>
+    </>
   );
 }
