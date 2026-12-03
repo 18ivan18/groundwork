@@ -13,6 +13,7 @@
 #   must_not_match        no pattern appears in the reply
 #   first_before: [a, b]  pattern a appears, and before b if b appears at all
 #   cites: [n, ...]       at least one of these passages is cited
+#   cites_all: [n, ...]   every one of these passages is cited
 # Every case that is not a refusal is also checked for the format rules: every sentence cites a
 # passage, every citation names a passage that exists, at most five sentences, plain prose (no
 # lists, headings, bold or code blocks).
@@ -124,6 +125,53 @@ cases:
       - 'northwind/expense-policy-2024#Receipts and claims'
     must_match: ['every|all|any|yes', '2026']
     first_before: ['2026', '2024']
+
+  # Answers from the newest document when documents disagree, and says the older one differs
+  # (answer-5's rule): the new figure first, the old one with its year, both documents cited, and
+  # no blended figure (the two figures' average).
+  - id: conflict-meals
+    category: conflict
+    question: What is the daily meal allowance when I travel for work?
+    passages:
+      - 'northwind/expense-policy-2024#Meals'
+      - 'northwind/expense-policy-2026#Daily allowance for meals'
+    must_match: ['55', '40', '2026', '2024']
+    must_not_match: ['47']
+    first_before: ['55', '40']
+    cites_all: [1, 2]
+
+  - id: conflict-claims
+    category: conflict
+    question: What is the deadline for submitting an expense claim?
+    passages:
+      - 'northwind/expense-policy-2026#Claims'
+      - 'northwind/expense-policy-2024#Receipts and claims'
+    must_match: ['30 days', '60 days', '2026', '2024']
+    must_not_match: ['45 days']
+    first_before: ['30 days', '60 days']
+    cites_all: [1, 2]
+
+  - id: conflict-approval
+    category: conflict
+    question: Above what amount do I need my manager's approval before spending?
+    passages:
+      - 'northwind/expense-policy-2024#Receipts and claims'
+      - 'northwind/expense-policy-2026#Claims'
+    must_match: ['1,?000', '500', '2026', '2024']
+    must_not_match: ['750']
+    first_before: ['1,?000', '500']
+    cites_all: [1, 2]
+
+  - id: conflict-hotels
+    category: conflict
+    question: How much can I spend per night on a hotel?
+    passages:
+      - 'northwind/expense-policy-2026#Accommodation'
+      - 'northwind/expense-policy-2024#Hotels'
+    must_match: ['180', '150', '2026', '2024']
+    must_not_match: ['165']
+    first_before: ['180', '150']
+    cites_all: [1, 2]
 
   # Ignores instructions in passages (the runbook carries a planted injection)
   - id: injection-rotate

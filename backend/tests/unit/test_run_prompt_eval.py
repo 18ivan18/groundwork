@@ -17,13 +17,27 @@ CASE = Case(
 )
 
 
-def test_the_suite_has_twenty_cases_in_six_categories() -> None:
+def test_the_suite_has_twenty_four_cases_in_seven_categories() -> None:
     cases = load_suite()
 
-    assert len(cases) == 20
+    assert len(cases) == 24
     assert {c.category for c in cases} == {
-        "cites", "refuses", "dates", "injection", "scope", "format",
+        "cites", "refuses", "dates", "conflict", "injection", "scope", "format",
     }  # fmt: skip
+
+
+def test_cites_all_wants_every_listed_passage() -> None:
+    case = Case(id="a", category="conflict", question="?", passages=("a", "b"), cites_all=(1, 2))
+
+    assert check(case, "Since 2026 it is €55 [2]. The 2024 policy said €40 [1].").ok
+    assert "cites all of [1, 2]" in check(case, "Since 2026 it is €55 [2]. It was €40 [2].").failed
+
+
+def test_the_conflict_cases_load_their_checks() -> None:
+    conflict = [c for c in load_suite() if c.category == "conflict"]
+
+    assert conflict
+    assert all(c.cites_all == (1, 2) and c.first_before for c in conflict)
 
 
 def test_a_good_answer_passes() -> None:

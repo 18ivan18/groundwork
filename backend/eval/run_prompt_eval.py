@@ -60,6 +60,7 @@ class Case:
     must_not_match: tuple[str, ...] = ()
     first_before: tuple[str, str] | None = None
     cites: tuple[int, ...] = ()
+    cites_all: tuple[int, ...] = ()
 
 
 def _strings(value: object) -> tuple[str, ...]:
@@ -81,6 +82,7 @@ def load_suite(path: Path = SUITE) -> list[Case]:
                 must_not_match=_strings(item.get("must_not_match")),
                 first_before=(first_before[0], first_before[1]) if first_before else None,
                 cites=tuple(int(n) for n in item.get("cites", [])),
+                cites_all=tuple(int(n) for n in item.get("cites_all", [])),
             )
         )
     ids = [c.id for c in cases]
@@ -197,9 +199,11 @@ def check(case: Case, reply: str) -> Checked:
         result.add(
             f"/{first}/ before /{second}/", a is not None and (b is None or a.start() < b.start())
         )
+    cited = set(validated.cited_ids_in_order)
     if case.cites:
-        cited = set(validated.cited_ids_in_order)
         result.add(f"cites one of {list(case.cites)}", bool(cited & set(case.cites)))
+    if case.cites_all:
+        result.add(f"cites all of {list(case.cites_all)}", set(case.cites_all) <= cited)
     # Format rules, on every answer. The original reply: renumbering would hide dropped ids.
     parts = sentences(reply)
     result.add("every sentence cites", bool(parts) and all("[" in s or "【" in s for s in parts))
