@@ -597,6 +597,11 @@ prompt hash test; cost arithmetic.
 cache-read tokens with prompt caching on.
 **Done when:** the full answer eval runs on Anthropic with Groq as an automatic fallback, and
 `docs/PROMPTS.md` has measured v1 → v3.
+**As built (D31):** Ivan deferred Anthropic to save money (2026-12-02), so M4 was measured on Groq
+only: the answer chain is `gpt-oss-120b`, then `gpt-oss-20b`, then Anthropic once it has a key.
+The Anthropic adapter is tested on faked SDK responses, and cache-read tokens are not measured yet.
+Prompts are one file per version (`prompts/<name>/v<N>.md`), not one file per prompt. Running the
+answer eval on Anthropic with prompt caching is left for when a key is added.
 
 ### M5: RAG pipeline v2 and the streaming chat UI
 

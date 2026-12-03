@@ -14,7 +14,7 @@ export const JobStatusSchema = z.enum([
 
 export const HealthSchema = z.object({
   status: z.literal("ok"),
-  llm_provider: z.string(),
+  llm_model: z.string().nullable(),
   embedder: z.string(),
   /** Counts over every user's documents: null except for admins (rule 8). */
   documents: z.number().nullable(),

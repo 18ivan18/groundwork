@@ -1,0 +1,72 @@
+# Which model does which task, which models take over when one fails, and what each costs.
+#
+# Model IDs and prices change: check each provider's current model list and pricing page before
+# relying on them. Prices are US dollars per million tokens.
+#
+# To use another model for a task, change the task's chain below. A chain is tried in order: the
+# next model takes over when one keeps failing with a rate limit, a server error or a timeout
+# (llm/resilient.py), never on any other error. A model whose provider has no API key in .env is
+# left out with a warning at startup.
+
+providers:
+  groq:
+    kind: openai_compatible
+    base_url: https://api.groq.com/openai/v1
+    # The setting in .env holding the key.
+    api_key: LLM_API_KEY
+    temperature: 0.1
+  anthropic:
+    kind: anthropic
+    api_key: ANTHROPIC_API_KEY
+  # docker compose --profile local-llm up, then docker compose exec ollama ollama pull <model>.
+  ollama:
+    kind: openai_compatible
+    base_url: http://ollama:11434/v1
+    # Ollama needs no key.
+    api_key: null
+    temperature: 0.1
+
+models:
+  # Prices from console.groq.com/docs/models, checked 2026-12-02. Structured outputs:
+  # console.groq.com/docs/structured-outputs lists both for strict json_schema.
+  groq-large:
+    provider: groq
+    model: openai/gpt-oss-120b
+    structured: native
+    price: {input: 0.33, output: 0.71}
+  groq-small:
+    provider: groq
+    model: openai/gpt-oss-20b
+    structured: native
+    price: {input: 0.17, output: 0.36}
+  # Not run yet (M4 was measured on Groq only). Prices as cached by Anthropic's API skill on
+  # 2026-11-03, for prompts up to 100K tokens. An unlisted cache price counts as the input price.
+  anthropic-large:
+    provider: anthropic
+    model: claude-sonnet-5-5
+    structured: native
+    price: {input: 2.00, output: 10.00, cache_read: 0.10}
+  anthropic-small:
+    provider: anthropic
+    model: claude-haiku-5-5
+    structured: native
+    price: {input: 0.10, output: 0.50}
+
+# D25 makes Anthropic the primary; until it has a key, Groq answers and Anthropic is skipped.
+tasks:
+  answer: [groq-large, groq-small, anthropic-large]
+  rewrite: [groq-small, groq-large, anthropic-small]
+  route: [groq-small, groq-large, anthropic-small]
+  contextualize: [groq-small, anthropic-small]
+  judge: [groq-large, anthropic-large]
+  agent: [groq-large, anthropic-large]
+
+retry:
+  # Tries per model before the next one takes over.
+  max_attempts: 3
+  # Exponential backoff with full jitter: a random wait up to base * 2^attempt, at most max.
+  base_delay_seconds: 1.0
+  max_delay_seconds: 20.0
+
+# Tokens one API request may use across all its LLM calls (input, output and cache).
+request_token_budget: 30000

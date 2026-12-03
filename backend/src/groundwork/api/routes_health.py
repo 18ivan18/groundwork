@@ -1,6 +1,6 @@
 """Health endpoint."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from groundwork.api.deps import ContainerDep, OptionalUser
 from groundwork.api.schemas import HealthResponse
@@ -16,11 +16,11 @@ router = APIRouter(tags=["health"])
         "counts cover every document, so only an admin (by `X-User`) gets them (rule 8)."
     ),
 )
-async def health(container: ContainerDep, user: OptionalUser) -> HealthResponse:
+async def health(request: Request, container: ContainerDep, user: OptionalUser) -> HealthResponse:
     admin = user is not None and user.is_admin
     return HealthResponse(
         status="ok",
-        llm_provider=container.settings.llm_provider,
+        llm_model=getattr(request.app.state, "llm_model", None),
         embedder=container.settings.embedding_model,
         documents=await container.store.count_documents() if admin else None,
         chunks=await container.store.count_chunks() if admin else None,

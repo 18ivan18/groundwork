@@ -11,8 +11,9 @@ from groundwork.db.pool import Pool, open_pool
 from groundwork.domain.users import User
 from groundwork.ingestion.jobs import JobQueue, MemoryJobQueue
 from groundwork.ingestion.uploads import UploadService
-from groundwork.llm.base import LLMClient
-from groundwork.llm.factory import build_llm
+from groundwork.llm.routing import LLMRouter, load_models
+from groundwork.llm.routing import build_router as router_from_config
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import (
     Embedder,
@@ -54,6 +55,14 @@ class Services:
 
     qa: QAService
     uploads: UploadService
+
+
+def build_router(settings: Settings) -> LLMRouter:
+    """Every task's LLM from conf/models.yaml. Raises ValueError when the answer task has no
+    model with a key, so a server without one stops at startup."""
+    router = router_from_config(load_models(settings.models_file), settings)
+    router.for_task("answer")
+    return router
 
 
 def build_embedder(settings: Settings) -> Embedder:
@@ -131,13 +140,14 @@ def build_services(
     store: ChunkStore,
     embedder: Embedder | None = None,
     *,
-    llm: LLMClient | None = None,
+    router: LLMRouter | None = None,
     jobs: JobQueue | None = None,
 ) -> Services:
-    """`llm` when the caller built it already; `jobs` is where uploads are queued, and scripts
-    that only ask questions leave it out."""
-    # The LLM comes first: a missing setting should fail before the embedder loads.
-    llm = llm or build_llm(settings)
+    """`router` when the caller built it already; `jobs` is where uploads are queued, and
+    scripts that only ask questions leave it out."""
+    # The LLM and the prompt come first: a bad setting should fail before the embedder loads.
+    router = router or build_router(settings)
+    prompt = load_prompt("answer", directory=settings.prompts_dir)
     embedder = embedder or build_embedder(settings)
     # The generation is read before every search (one row by primary key), so a change made
     # through any API worker reaches the next search in every other one.
@@ -146,10 +156,12 @@ def build_services(
     return Services(
         qa=QAService(
             retriever,
-            llm,
+            router.for_task("answer"),
+            prompt,
             top_k=settings.top_k,
             min_relevance=settings.min_relevance,
             max_tokens=settings.llm_max_tokens,
+            token_budget=router.request_token_budget,
         ),
         uploads=UploadService(
             store,

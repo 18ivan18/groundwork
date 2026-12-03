@@ -17,14 +17,13 @@ class Settings(BaseSettings):
         env_file=("../.env", ".env"), extra="ignore", hide_input_in_errors=True
     )
 
-    llm_provider: Literal["openai_compatible", "anthropic"] = "openai_compatible"
-    llm_base_url: str = "https://api.groq.com/openai/v1"
+    # Providers, models, each task's chain and prices: conf/models.yaml. Only keys live here.
+    models_file: Path = Path("./conf/models.yaml")
+    # Versioned prompt files (prompts/loader.py). Relative to backend/, like conf/.
+    prompts_dir: Path = Path("./prompts")
     # SecretStr keeps keys out of logs and tracebacks: repr() prints asterisks.
     llm_api_key: SecretStr = SecretStr("")
-    llm_model: str = ""
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = ""
-    llm_temperature: float = 0.1
     # Thinking models spend this budget on reasoning too, so it is well above a short answer.
     llm_max_tokens: int = 4096
     llm_timeout_seconds: float = 60.0
@@ -54,6 +53,11 @@ class Settings(BaseSettings):
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
+    # jsonl writes every span to TRACES_FILE; console prints them; none records nothing.
+    traces_exporter: Literal["jsonl", "console", "none"] = "jsonl"
+    # Empty: DATA_DIR/traces/spans.jsonl.
+    traces_file: Path | None = None
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def split_comma_separated(cls, value: object) -> object:
@@ -61,11 +65,14 @@ class Settings(BaseSettings):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
 
+    @field_validator("traces_file", mode="before")
+    @classmethod
+    def empty_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
+
     @model_validator(mode="after")
     def check_consistency(self) -> Self:
         """Fail at startup with a clear message, not on an analyst's first question."""
-        if self.llm_provider == "anthropic" and not self.anthropic_api_key.get_secret_value():
-            raise ValueError("LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY to be set")
         if self.chunk_overlap >= self.chunk_tokens:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_TOKENS")
         return self

@@ -18,8 +18,9 @@ from groundwork.api.deps import get_qa_service
 from groundwork.config import Settings
 from groundwork.domain.models import Access, Chunk, DocumentMeta, DocumentQuery
 from groundwork.domain.users import load_users
-from groundwork.llm.fake import FakeLLM
+from groundwork.llm.fake import FakeLLM, as_task
 from groundwork.main import create_app
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever, SearchMode
@@ -162,7 +163,12 @@ def test_the_api_answers_from_what_the_user_may_read(
 ) -> None:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path), store=library.store)
     service = QAService(
-        library.retriever, FakeLLM(["See [1] and [2]."]), top_k=6, min_relevance=0.0, max_tokens=50
+        library.retriever,
+        as_task(FakeLLM(["See [1] and [2]."])),
+        load_prompt("answer"),
+        top_k=6,
+        min_relevance=0.0,
+        max_tokens=50,
     )
     app.dependency_overrides[get_qa_service] = lambda: service
     client = TestClient(app, headers={"X-User": user})

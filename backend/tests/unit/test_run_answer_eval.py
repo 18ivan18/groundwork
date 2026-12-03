@@ -32,8 +32,10 @@ from groundwork.domain.models import (
     SearchFilters,
 )
 from groundwork.ingestion.corpus import CorpusEntry
-from groundwork.llm.base import Completion, LLMError, RateLimitError
-from groundwork.llm.fake import FakeLLM
+from groundwork.llm.base import Completion, LLMError, RateLimitError, TextBlock, Usage
+from groundwork.llm.fake import FakeLLM, as_task
+from groundwork.llm.routing import LLMRouter
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import QAService
 from groundwork.retrieval.hybrid import SearchResult
 
@@ -155,9 +157,17 @@ class StubRetriever:
         return SearchResult([ScoredPassage(chunk, DOCUMENT, 1, 1, 0.03, 0.9)], 0.9)
 
 
+ROUTER = LLMRouter({"answer": as_task(FakeLLM([]))}, request_token_budget=1000)
+
+
 def make_qa(*replies: str | Completion | Exception) -> QAService:
     return QAService(
-        StubRetriever(), FakeLLM(list(replies)), top_k=6, min_relevance=0.5, max_tokens=100
+        StubRetriever(),
+        as_task(FakeLLM(list(replies))),
+        load_prompt("answer"),
+        top_k=6,
+        min_relevance=0.5,
+        max_tokens=100,
     )
 
 
@@ -178,7 +188,11 @@ def run(
 def test_ask_saves_the_answer_and_its_sources(tmp_path: Path) -> None:
     path = tmp_path / "run.jsonl"
 
-    assert run(path, [NEW], make_qa(Completion("ACME sold 10 anvils [1].", 900, 20)))
+    assert run(
+        path,
+        [NEW],
+        make_qa(Completion((TextBlock("ACME sold 10 anvils [1]."),), usage=Usage(900, 20))),
+    )
 
     [record] = read_run(path)
     assert record["answer"] == "ACME sold 10 anvils [1]."
@@ -340,7 +354,7 @@ def test_score_run_groups_by_filing_format_then_unanswerable_kind() -> None:
 def test_the_report_names_the_corpora_version_the_run_was_asked_on(
     version: str | None, label: str
 ) -> None:
-    header = run_header(Settings(_env_file=None), 4800, version)
+    header = run_header(Settings(_env_file=None), ROUTER, 4800, version)
 
     text = report("run", header, [], [], version)
 
@@ -349,7 +363,7 @@ def test_the_report_names_the_corpora_version_the_run_was_asked_on(
 
 
 def test_the_report_says_when_a_run_was_scored_on_other_corpora() -> None:
-    header = run_header(Settings(_env_file=None), 4800, "corpora-v1")
+    header = run_header(Settings(_env_file=None), ROUTER, 4800, "corpora-v1")
 
     text = report("run", header, [], [], "corpora-v2")
 
@@ -357,7 +371,7 @@ def test_the_report_says_when_a_run_was_scored_on_other_corpora() -> None:
 
 
 def test_a_run_recorded_before_corpora_versions_is_not_given_one() -> None:
-    header = run_header(Settings(_env_file=None), 1028, "corpora-v1")
+    header = run_header(Settings(_env_file=None), ROUTER, 1028, "corpora-v1")
     del header["corpora_version"]
 
     text = report("run", header, [], [], "corpora-v1")
@@ -366,7 +380,7 @@ def test_a_run_recorded_before_corpora_versions_is_not_given_one() -> None:
 
 
 def test_a_run_is_resumed_only_with_the_same_model_on_the_same_corpora() -> None:
-    header = run_header(Settings(_env_file=None), 4800, "corpora-v1")
+    header = run_header(Settings(_env_file=None), ROUTER, 4800, "corpora-v1")
 
     assert resume_problem(header, {**header, "commit": "another"}) is None
     assert "model" in (resume_problem(header, {**header, "model": "other"}) or "")

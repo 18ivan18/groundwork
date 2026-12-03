@@ -6,6 +6,7 @@ import pytest
 from api_helpers import add_document
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from groundwork import container, main
 from groundwork.config import Settings
@@ -81,10 +82,13 @@ def test_every_route_is_documented(app: FastAPI) -> None:
                 assert "description" in details, f"{name}.{field}"
 
 
-def test_startup_fails_fast_without_an_llm_model(tmp_path: Path) -> None:
+def test_startup_fails_fast_without_a_model_for_answers(tmp_path: Path) -> None:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
 
-    with pytest.raises(ValueError, match="requires LLM_MODEL"), TestClient(app):
+    with (
+        pytest.raises(ValueError, match="No model is available for the answer task"),
+        TestClient(app),
+    ):
         pass
 
 
@@ -92,7 +96,9 @@ def test_startup_publishes_what_an_earlier_process_left(
     tmp_path: Path, store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(container, "build_embedder", lambda settings: FakeEmbedder())
-    settings = Settings(_env_file=None, data_dir=tmp_path, llm_model="any", reranker_model="")
+    settings = Settings(
+        _env_file=None, data_dir=tmp_path, llm_api_key=SecretStr("any"), reranker_model=""
+    )
     asyncio.run(add_document(store, "killed ingest", 1))
 
     with TestClient(create_app(settings, store=store)):
@@ -111,7 +117,7 @@ async def test_startup_publishes_every_index_an_earlier_process_left(
         _env_file=None,
         data_dir=tmp_path,
         database_url=database_url,
-        llm_model="any",
+        llm_api_key=SecretStr("any"),
         reranker_model="",
     )
     spec = window_spec(400, 60, settings.embedding_model, FakeEmbedder().dimension)

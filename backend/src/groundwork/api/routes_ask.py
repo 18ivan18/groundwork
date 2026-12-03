@@ -85,4 +85,6 @@ async def ask(request: AskRequest, service: QAServiceDep, user: CurrentUser) -> 
         sources=[_to_source(source) for source in answer.sources],
         retrieved=[_to_passage(passage) for passage in answer.retrieved],
         timings_ms=Timings(retrieval=answer.retrieval_ms, generation=answer.generation_ms),
+        model=answer.model or None,
+        prompt_version=answer.prompt_version,
     )

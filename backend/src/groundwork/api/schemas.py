@@ -35,7 +35,7 @@ class HealthResponse(BaseModel):
             "examples": [
                 {
                     "status": "ok",
-                    "llm_provider": "openai_compatible",
+                    "llm_model": "openai/gpt-oss-120b",
                     "embedder": "BAAI/bge-small-en-v1.5",
                     "documents": 3,
                     "chunks": 438,
@@ -46,7 +46,12 @@ class HealthResponse(BaseModel):
     )
 
     status: Literal["ok"] = Field(description="Always `ok`: a failing service does not answer.")
-    llm_provider: str = Field(description="The configured LLM adapter.")
+    llm_model: str | None = Field(
+        description=(
+            "The model that answers questions first, from conf/models.yaml. Others take over "
+            "when it fails. Null before the server has started its LLM."
+        )
+    )
     embedder: str = Field(description="The embedding model behind the index.")
     documents: int | None = Field(
         description="Documents in the active index, all users' together. Admins only; null "
@@ -168,6 +173,8 @@ class AskResponse(BaseModel):
                     "sources": [{"id": 1, **_EXAMPLE_PASSAGE}],
                     "retrieved": [_EXAMPLE_PASSAGE],
                     "timings_ms": {"retrieval": 21, "generation": 665},
+                    "model": "openai/gpt-oss-120b",
+                    "prompt_version": "answer-3",
                 }
             ]
         }
@@ -180,6 +187,10 @@ class AskResponse(BaseModel):
     sources: list[SourceResponse] = Field(description="Only the passages the answer cites.")
     retrieved: list[PassageResponse] = Field(description="Every passage retrieved.")
     timings_ms: Timings = Field(description="Where the time went.")
+    model: str | None = Field(
+        description="The model that wrote the answer; null when the relevance gate answered."
+    )
+    prompt_version: str = Field(description="The answer prompt's version, such as answer-3.")
 
 
 class DocumentResponse(BaseModel):

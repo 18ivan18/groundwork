@@ -18,7 +18,7 @@ describe("response schemas", () => {
   it("accept the health response with the active index, which may be null", () => {
     const health = {
       status: "ok",
-      llm_provider: "openai_compatible",
+      llm_model: "openai/gpt-oss-120b",
       embedder: "BAAI/bge-small-en-v1.5",
       documents: 3,
       chunks: 438,

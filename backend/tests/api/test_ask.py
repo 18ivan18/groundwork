@@ -35,6 +35,8 @@ def test_answer_has_the_documented_shape(make_client: ClientFactory) -> None:
         }
     ]
     assert set(body["timings_ms"]) == {"retrieval", "generation"}
+    assert body["model"] == "fake"
+    assert body["prompt_version"].startswith("answer-")
 
 
 def test_retrieved_lists_every_passage_without_an_id(make_client: ClientFactory) -> None:
@@ -64,6 +66,7 @@ def test_relevance_gate_answers_without_the_llm(
 
     assert body["insufficient_evidence"] is True
     assert body["timings_ms"]["generation"] == 0
+    assert body["model"] is None
 
 
 def test_filters_and_top_k_reach_the_retriever(

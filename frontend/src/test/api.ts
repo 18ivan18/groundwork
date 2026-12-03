@@ -29,7 +29,7 @@ export function shellHandlers(): Record<string, FakeHandler> {
       json({ detail: "Unknown user." }, { status: 401 }),
     "GET /api/health": {
       status: "ok",
-      llm_provider: "fake",
+      llm_model: "fake",
       embedder: "fake-embedder",
       documents: 0,
       chunks: 0,

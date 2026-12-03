@@ -29,7 +29,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,13 +49,14 @@ from run_eval import (
 )
 
 from groundwork.config import Settings
-from groundwork.container import build_services, open_app_store
+from groundwork.container import build_router, build_services, open_app_store
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters, section_label
 from groundwork.ingestion.corpora_bundle import corpora_version, ensure_corpora
 from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
 from groundwork.ingestion.loaders import load_file
 from groundwork.llm.base import LLMError, RateLimitError
-from groundwork.qa.prompt import PROMPT_VERSION
+from groundwork.llm.routing import LLMRouter
+from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import Answer, QAService
 
 EVAL_DIR = Path(__file__).parent
@@ -75,8 +76,12 @@ _UNICODE_SPACES = re.compile(r"[\u00a0\u2007\u2009\u202f]")
 _UNICODE_HYPHENS = re.compile(r"[\u2010\u2011\u2012\u2013\u2212]")
 
 
+def normalize_spacing(text: str) -> str:
+    return _UNICODE_HYPHENS.sub("-", _UNICODE_SPACES.sub(" ", text))
+
+
 def normalize_answer(text: str) -> str:
-    return normalize(_UNICODE_HYPHENS.sub("-", _UNICODE_SPACES.sub(" ", text)))
+    return normalize(normalize_spacing(text))
 
 
 # Asking
@@ -156,6 +161,9 @@ def answer_record(question: Question, answer: Answer) -> Record:
         "generation_ms": answer.generation_ms,
         "input_tokens": answer.input_tokens,
         "output_tokens": answer.output_tokens,
+        "cost_usd": answer.cost_usd,
+        "model": answer.model,
+        "prompt_version": answer.prompt_version,
         "asked_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -242,6 +250,7 @@ class Result:
     latency_ms: int | None
     input_tokens: int | None
     output_tokens: int | None
+    cost_usd: float | None
     answer: str
     cited_filings: tuple[str, ...]
 
@@ -282,7 +291,7 @@ def score_record(
     answerable = question.answerable
     empty = Result(
         question.id, question_set, answerable, True, False, None, None, None, None, None, (),
-        None, None, None, "", (),
+        None, None, None, None, "", (),
     )  # fmt: skip
     if record is None:
         return Result(**{**empty.__dict__, "asked": False})
@@ -300,6 +309,8 @@ def score_record(
         "latency_ms": latency,
         "input_tokens": record["input_tokens"],
         "output_tokens": record["output_tokens"],
+        # Absent from runs recorded before M4.
+        "cost_usd": record.get("cost_usd"),
         "answer": record["answer"],
         "cited_filings": cited,
     }
@@ -426,6 +437,7 @@ def cost_summary(results: Sequence[Result]) -> str:
     tokens_in = sum(r.input_tokens or 0 for r in called)
     tokens_out = sum(r.output_tokens or 0 for r in called)
     unknown = sum(r.input_tokens is None for r in called)
+    costs = [r.cost_usd for r in called if r.cost_usd is not None]
     median = round(statistics.median(latencies)) if latencies else None
     lines = [
         f"- LLM calls: {len(called)} (the gate answered {len(timed) - len(called)} without one).",
@@ -434,6 +446,11 @@ def cost_summary(results: Sequence[Result]) -> str:
         f"- Tokens: {tokens_in:,} in, {tokens_out:,} out"
         + (f"; {unknown} calls reported no usage." if unknown else "."),
     ]
+    if costs:
+        lines.append(
+            f"- Cost at the prices in conf/models.yaml: ${sum(costs):.4f} for {len(costs)} calls, "
+            f"${sum(costs) / len(costs):.5f} per answer."
+        )
     return "\n".join(lines)
 
 
@@ -540,14 +557,16 @@ def git_commit() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def run_header(settings: Settings, index_chunks: int, version: str | None) -> Record:
-    anthropic = settings.llm_provider == "anthropic"
+def run_header(
+    settings: Settings, router: LLMRouter, index_chunks: int, version: str | None
+) -> Record:
+    route = router.for_task("answer").chain[0]
     return {
         "type": "run",
-        "model": settings.anthropic_model if anthropic else settings.llm_model,
-        "provider": settings.llm_provider,
+        "model": route.model,
+        "provider": route.client.provider,
         "embedding_model": settings.embedding_model,
-        "prompt_version": PROMPT_VERSION,
+        "prompt_version": load_prompt("answer", directory=settings.prompts_dir).label,
         "top_k": settings.top_k,
         "min_relevance": settings.min_relevance,
         "chunk_tokens": settings.chunk_tokens,
@@ -583,8 +602,13 @@ async def ask(
     settings: Settings, args: argparse.Namespace, questions: list[Question], version: str | None
 ) -> int:
     """Ask on the app's active index. The exit status: 2 when a rate limit stopped the run."""
+    router = build_router(settings)
+    if not args.fallback:
+        # One model per run, so its numbers are that model's: a fallback would mix in another.
+        answer = router.for_task("answer")
+        router = replace(router, tasks={**router.tasks, "answer": answer.only_first()})
     async with open_app_store(settings) as opened:
-        header = run_header(settings, await opened.store.count_chunks(), version)
+        header = run_header(settings, router, await opened.store.count_chunks(), version)
         name = args.run or default_run_name(header["model"])
         path = RUNS_DIR / f"{name}.jsonl"
         records = read_run(path)
@@ -594,7 +618,7 @@ async def ask(
         elif problem := resume_problem(records[0], header):
             sys.exit(f"{path.name} {problem}")
         only = set(args.only.split(",")) if args.only else None
-        qa = build_services(settings, opened.store, opened.embedder).qa
+        qa = build_services(settings, opened.store, opened.embedder, router=router).qa
         pacer = TokenPacer(args.tokens_per_minute)
         access = question_access(settings, questions)
         finished = await ask_all(questions, qa, path, pacer, access=access, only=only)
@@ -613,6 +637,12 @@ def main() -> None:
         "--collections", help="Comma-separated collections whose questions to ask or score."
     )
     parser.add_argument("--tokens-per-minute", type=int, default=DEFAULT_TOKENS_PER_MINUTE)
+    parser.add_argument(
+        "--fallback",
+        action="store_true",
+        help="Let the answer task's other models take over, as the app does. Each answer "
+        "records its model.",
+    )
     args = parser.parse_args()
 
     settings = Settings()

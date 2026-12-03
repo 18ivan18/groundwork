@@ -15,6 +15,7 @@ backend/data/raw/
 backend/data/index/
 backend/data/bm25/
 backend/data/uploads/
+backend/data/traces/
 
 # Frontend
 node_modules/
