@@ -3,6 +3,8 @@
 import hashlib
 import math
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any, Protocol, cast
 
@@ -26,6 +28,59 @@ class Embedder(Protocol):
     def count(self, text: str) -> int:
         """Count tokens with this model's tokenizer, so chunks fit what the model can read."""
         ...
+
+
+class QueryEmbeddingCache:
+    """Query vectors by (model, text), least recently used dropped first. Thread-safe: queries are
+    embedded in worker threads."""
+
+    def __init__(self, max_size: int) -> None:
+        if max_size < 1:
+            raise ValueError("The query-embedding cache needs room for at least 1 entry")
+        self._max_size = max_size
+        self._entries: OrderedDict[tuple[str, str], tuple[float, ...]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, model: str, text: str) -> list[float] | None:
+        with self._lock:
+            vector = self._entries.get((model, text))
+            if vector is None:
+                return None
+            self._entries.move_to_end((model, text))
+        # A new list each time, so a caller changing it cannot change the cache.
+        return list(vector)
+
+    def put(self, model: str, text: str, vector: Sequence[float]) -> None:
+        with self._lock:
+            self._entries[(model, text)] = tuple(vector)
+            self._entries.move_to_end((model, text))
+            while len(self._entries) > self._max_size:
+                self._entries.popitem(last=False)
+
+
+class CachingEmbedder:
+    """An embedder whose query vectors are cached. Only for searching: documents are embedded
+    once each at ingestion, so they pass straight through."""
+
+    def __init__(self, inner: Embedder, model: str, cache: QueryEmbeddingCache) -> None:
+        self._inner = inner
+        self._model = model
+        self._cache = cache
+        self.dimension = inner.dimension
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._inner.embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        cached = self._cache.get(self._model, text)
+        if cached is not None:
+            return cached
+        vector = self._inner.embed_query(text)
+        self._cache.put(self._model, text, vector)
+        return vector
+
+    def count(self, text: str) -> int:
+        return self._inner.count(text)
 
 
 class FastEmbedEmbedder:

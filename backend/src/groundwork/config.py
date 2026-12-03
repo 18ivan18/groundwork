@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     embedding_provider: Literal["fastembed", "sentence_transformers"] = "fastembed"
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_device: str = "cpu"
+    # Query vectors kept in memory per API worker, by model and text, so a repeated question skips
+    # the embedding model. A few KB each.
+    query_embedding_cache_size: Annotated[int, Field(ge=1)] = 1024
 
     # Postgres with pgvector: `docker compose up db` serves this one.
     database_url: str = "postgresql://groundwork:groundwork@localhost:5434/groundwork"

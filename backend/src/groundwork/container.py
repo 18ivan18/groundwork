@@ -16,8 +16,10 @@ from groundwork.llm.routing import build_router as router_from_config
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import (
+    CachingEmbedder,
     Embedder,
     FastEmbedEmbedder,
+    QueryEmbeddingCache,
     SentenceTransformerEmbedder,
 )
 from groundwork.retrieval.hybrid import HybridRetriever
@@ -71,6 +73,13 @@ def build_embedder(settings: Settings) -> Embedder:
             return FastEmbedEmbedder(settings.embedding_model)
         case "sentence_transformers":
             return SentenceTransformerEmbedder(settings.embedding_model, settings.embedding_device)
+
+
+def query_embedder(settings: Settings, embedder: Embedder) -> Embedder:
+    """The embedder for searching: query vectors cached by model and text. Ingestion uses the
+    plain one, since each document is embedded once."""
+    cache = QueryEmbeddingCache(settings.query_embedding_cache_size)
+    return CachingEmbedder(embedder, settings.embedding_model, cache)
 
 
 def settings_index_spec(settings: Settings, dimension: int) -> IndexSpec:
@@ -152,7 +161,9 @@ def build_services(
     # The generation is read before every search (one row by primary key), so a change made
     # through any API worker reaches the next search in every other one.
     sparse = SparseCache(store, bm25_root(settings), check_seconds=0)
-    retriever = make_retriever(settings, embedder, store, sparse, build_reranker(settings))
+    retriever = make_retriever(
+        settings, query_embedder(settings, embedder), store, sparse, build_reranker(settings)
+    )
     return Services(
         qa=QAService(
             retriever,
