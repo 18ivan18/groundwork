@@ -15,6 +15,7 @@ from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.conversations import ConversationStore
+from groundwork.qa.rewrite import REWRITE_MAX_TOKENS, QueryRewriter
 from groundwork.qa.service import QAService
 from groundwork.retrieval.embedder import (
     CachingEmbedder,
@@ -68,6 +69,16 @@ def build_router(settings: Settings) -> LLMRouter:
     router = router_from_config(load_models(settings.models_file), settings)
     router.for_task("answer")
     return router
+
+
+def build_rewriter(settings: Settings, router: LLMRouter) -> QueryRewriter:
+    """The follow-up rewriter: the rewrite task's LLM and the newest rewrite prompt. Raises
+    ValueError when the rewrite task has no model with a key."""
+    return QueryRewriter(
+        router.for_task("rewrite"),
+        load_prompt("rewrite", directory=settings.prompts_dir),
+        max_tokens=REWRITE_MAX_TOKENS,
+    )
 
 
 def build_embedder(settings: Settings) -> Embedder:
