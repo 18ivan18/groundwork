@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { useIsAdmin } from "@/app/user";
+import { useActiveJobs } from "@/screens/jobs/useJobs";
 
 import { NAV_SECTIONS, SETTINGS_ITEM, type NavItem } from "./navItems";
 
@@ -8,14 +9,29 @@ const LINK =
   "flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 font-medium text-secondary-foreground no-underline hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary";
 const ACTIVE = "bg-chip text-primary hover:bg-chip";
 
-function NavLink({ item }: { item: NavItem }) {
+function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const Icon = item.icon;
+  const counted = count !== undefined && count > 0;
   return (
-    <Link to={item.to} className={LINK} activeProps={{ className: ACTIVE }}>
+    <Link
+      to={item.to}
+      className={LINK}
+      activeProps={{ className: ACTIVE }}
+      aria-label={counted ? `${item.label}, ${count} active` : undefined}
+    >
       <Icon className="size-4 flex-none" aria-hidden="true" />
       {item.label}
+      {counted && (
+        <span className="ml-auto font-mono text-[11px] text-muted-foreground">{count}</span>
+      )}
     </Link>
   );
+}
+
+/** The Jobs item, with the number of active jobs. Polls only while there are some. */
+function JobsNavLink({ item }: { item: NavItem }) {
+  const active = useActiveJobs();
+  return <NavLink item={item} count={active.data?.length} />;
 }
 
 /** The left navigation. Lab and Admin are shown only to members of `admin`. */
@@ -33,9 +49,13 @@ export function MainNav() {
               {section.heading}
             </h2>
           )}
-          {section.items.map((item) => (
-            <NavLink key={item.to} item={item} />
-          ))}
+          {section.items.map((item) =>
+            item.to === "/jobs" ? (
+              <JobsNavLink key={item.to} item={item} />
+            ) : (
+              <NavLink key={item.to} item={item} />
+            ),
+          )}
         </div>
       ))}
       <div className="mt-auto" />
