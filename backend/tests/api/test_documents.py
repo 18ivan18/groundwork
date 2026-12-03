@@ -33,4 +33,5 @@ def test_documents_are_listed_with_chunk_counts_by_title(app: FastAPI, store: Me
         "access_groups": ["everyone"],
         "owner_id": None,
         "chunks": 3,
+        "format": "txt",
     }

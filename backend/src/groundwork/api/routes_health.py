@@ -20,4 +20,5 @@ async def health(container: ContainerDep) -> HealthResponse:
         embedder=container.settings.embedding_model,
         documents=await container.store.count_documents(),
         chunks=await container.store.count_chunks(),
+        active_index=container.store.index.name,
     )

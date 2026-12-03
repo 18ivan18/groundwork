@@ -16,11 +16,17 @@ removes the stored file once no document names it.
 import asyncio
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
 
-from groundwork.domain.models import Document, DocumentChanges
+from groundwork.domain.models import (
+    CollectionInfo,
+    Document,
+    DocumentChanges,
+    DocumentQuery,
+    DocumentSort,
+    LibraryFacets,
+)
 from groundwork.domain.users import User
 from groundwork.ingestion.jobs import RUNNING, Job, JobQueue
 from groundwork.ingestion.uploads import UPLOADS_FOLDER, upload_groups
@@ -28,7 +34,7 @@ from groundwork.retrieval.store import ChunkStore
 
 logger = logging.getLogger(__name__)
 
-Sort = Literal["title", "-title", "ingested_at", "-ingested_at", "doc_date", "-doc_date"]
+Sort = DocumentSort
 
 
 class DocumentNotFoundError(LookupError):
@@ -46,15 +52,11 @@ class CorpusDocumentError(PermissionError):
 
 @dataclass(frozen=True)
 class LibraryQuery:
-    collections: tuple[str, ...] = ()
-    doc_types: tuple[str, ...] = ()
-    # Only the documents this user uploaded.
+    """A page of the library as a user asks for it: `DocumentQuery`, with `mine` for "only what I
+    uploaded"."""
+
+    documents: DocumentQuery = field(default_factory=DocumentQuery)
     mine: bool = False
-    # Case-insensitive, anywhere in the title or file name.
-    text: str = ""
-    sort: Sort = "title"
-    offset: int = 0
-    limit: int = 500
 
 
 @dataclass(frozen=True)
@@ -67,20 +69,6 @@ class DocumentDetail:
     can_delete: bool
 
 
-def _sort_key(sort: Sort, item: tuple[Document, int]) -> tuple[object, ...]:
-    document = item[0]
-    field = sort.lstrip("-")
-    value: object
-    if field == "title":
-        value = document.title.casefold()
-    elif field == "ingested_at":
-        value = document.ingested_at
-    else:
-        # Undated documents sort last either way round.
-        value = (document.doc_date is not None, document.doc_date)
-    return (value, int(document.doc_id))
-
-
 class LibraryService:
     def __init__(self, store: ChunkStore, jobs: JobQueue, *, data_dir: Path) -> None:
         self._store = store
@@ -88,24 +76,22 @@ class LibraryService:
         self._data_dir = data_dir
 
     async def page(self, user: User, query: LibraryQuery) -> tuple[list[tuple[Document, int]], int]:
-        """One page of the documents the user may see, and how many there are in all.
+        """One page of the documents the user may see, and how many there are in all."""
+        documents = query.documents
+        if query.mine:
+            if documents.owner_id not in (None, user.user_id):
+                # Uploaded by someone else and by this user: nothing is both.
+                return [], 0
+            documents = replace(documents, owner_id=user.user_id)
+        return await self._store.library_page(documents, access=user.access)
 
-        Filtered in Python over the user's whole list: the library holds hundreds of documents,
-        not millions. Past a few thousand this belongs in SQL."""
-        documents = await self._store.documents(access=user.access)
-        text = query.text.casefold()
-        matching = [
-            (document, chunks)
-            for document, chunks in documents
-            if (not query.collections or document.collection_id in query.collections)
-            and (not query.doc_types or document.doc_type in query.doc_types)
-            and (not query.mine or document.owner_id == user.user_id)
-            and (text in document.title.casefold() or text in document.filename.casefold())
-        ]
-        matching.sort(
-            key=lambda item: _sort_key(query.sort, item), reverse=query.sort.startswith("-")
-        )
-        return matching[query.offset : query.offset + query.limit], len(matching)
+    async def facets(self, user: User) -> LibraryFacets:
+        """The filter values of the documents the user may see, and of no others (rule 8)."""
+        return await self._store.library_facets(access=user.access)
+
+    async def collections(self) -> list[CollectionInfo]:
+        """Every collection: their names say nothing about which documents exist."""
+        return await self._store.collections()
 
     async def chunk_count(self, doc_id: str) -> int:
         return await self._store.count_document_chunks(doc_id)

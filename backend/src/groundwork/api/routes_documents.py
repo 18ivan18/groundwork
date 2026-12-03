@@ -21,7 +21,7 @@ from groundwork.api.schemas import (
     ErrorResponse,
     UploadResponse,
 )
-from groundwork.domain.models import Document, DocumentChanges
+from groundwork.domain.models import Document, DocumentChanges, DocumentQuery, document_format
 from groundwork.ingestion.loaders import NoTextError, UnsupportedFormatError
 from groundwork.ingestion.uploads import FileTooLargeError, ForbiddenGroupsError
 from groundwork.library import (
@@ -45,7 +45,9 @@ NOT_FOUND: dict[int | str, dict[str, Any]] = {
 
 
 def document_response(document: Document, chunks: int) -> DocumentResponse:
-    return DocumentResponse(**asdict(document), chunks=chunks)
+    return DocumentResponse(
+        **asdict(document), chunks=chunks, format=document_format(document.filename)
+    )
 
 
 @router.get(
@@ -62,20 +64,48 @@ async def list_documents(
     response: Response,
     collection: Annotated[list[str] | None, Query(description="Only these collections.")] = None,
     doc_type: Annotated[list[str] | None, Query(description="Only these types.")] = None,
+    access_group: Annotated[
+        list[str] | None, Query(description="Only documents shared with any of these groups.")
+    ] = None,
+    owner: Annotated[
+        str | None, Query(max_length=100, description="Only documents this user uploaded.")
+    ] = None,
     mine: Annotated[bool, Query(description="Only the user's own uploads.")] = False,
+    date_from: Annotated[
+        date | None,
+        Query(description="Only documents dated on or after this day. Undated ones never match."),
+    ] = None,
+    date_to: Annotated[
+        date | None,
+        Query(description="Only documents dated on or before this day. Undated ones never match."),
+    ] = None,
+    format: Annotated[
+        list[str] | None,
+        Query(description="Only these formats, as `format` in the response, such as `md`."),
+    ] = None,
     q: Annotated[str, Query(max_length=200, description="Text in the title or file name.")] = "",
-    sort: Annotated[Sort, Query(description="A field; `-` first for descending.")] = "title",
+    sort: Annotated[
+        Sort,
+        Query(description="A field; `-` first for descending. Undated documents sort last."),
+    ] = "title",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 500,
 ) -> list[DocumentResponse]:
     query = LibraryQuery(
-        collections=tuple(collection or ()),
-        doc_types=tuple(doc_type or ()),
+        documents=DocumentQuery(
+            collections=tuple(collection or ()),
+            doc_types=tuple(doc_type or ()),
+            access_groups=tuple(access_group or ()),
+            owner_id=owner or None,
+            date_from=date_from,
+            date_to=date_to,
+            formats=tuple(format or ()),
+            text=q.strip(),
+            sort=sort,
+            offset=offset,
+            limit=limit,
+        ),
         mine=mine,
-        text=q.strip(),
-        sort=sort,
-        offset=offset,
-        limit=limit,
     )
     page, total = await library.page(user, query)
     response.headers["X-Total-Count"] = str(total)

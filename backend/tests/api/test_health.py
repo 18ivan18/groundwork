@@ -17,6 +17,7 @@ def test_health_reports_configuration(app: FastAPI) -> None:
         "embedder": "BAAI/bge-small-en-v1.5",
         "documents": 0,
         "chunks": 0,
+        "active_index": "memory",
     }
 
 
