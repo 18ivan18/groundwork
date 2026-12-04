@@ -19,6 +19,7 @@ class TopicEmbedder:
     change in topic and nothing else."""
 
     dimension = 2
+    max_input_tokens = 512
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
