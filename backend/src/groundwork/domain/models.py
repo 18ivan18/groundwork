@@ -177,6 +177,10 @@ class Chunk:
     page: int | None
     char_start: int
     char_end: int
+    # The semantic chunker's cosine distance between the sentences either side of the cut that
+    # started this chunk. None for window chunks, a section's first chunk, and a chunk split off
+    # an oversized one by size alone.
+    cut_distance: float | None = None
 
 
 def chunk_header(chunk: Chunk, document: Document) -> str:
