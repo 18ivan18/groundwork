@@ -162,7 +162,7 @@ class SparseIndex:
         if not passages:
             return cls(None, positions)
         retriever = bm25s.BM25()
-        texts = [indexed_text(chunk, document) for chunk, document in passages]
+        texts = [indexed_text(chunk) for chunk, _ in passages]
         retriever.index(_tokenize(texts), show_progress=False)
         return cls(retriever, positions)
 

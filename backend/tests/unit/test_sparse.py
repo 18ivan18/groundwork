@@ -292,12 +292,19 @@ async def test_indexes_of_recreated_databases_do_not_pile_up(
     assert saved_generations(tmp_path) == [1]
 
 
-def test_document_title_and_section_are_searchable() -> None:
-    chunk = Chunk("doc:0", "doc", "Headcount grew.", ("Item 1 — Business",), None, 0, 1)
-    index = SparseIndex.build([(chunk, DOCUMENT)])
+def test_the_chunks_context_is_searchable() -> None:
+    """What the index's contextualizer wrote, such as the title and heading header; a chunk
+    without a context is searched by its text alone."""
+    path = ("Item 1 — Business",)
+    with_header = Chunk(
+        "doc:0", "doc", "Headcount grew.", path, None, 0, 1, context="Annual report · Item 1"
+    )
+    bare = Chunk("doc:1", "doc", "Revenue fell.", path, None, 1, 2)
+    index = SparseIndex.build([(with_header, DOCUMENT), (bare, DOCUMENT)])
 
-    assert ids(index.search("report", 5, access=UNRESTRICTED)) == ["doc:0"]
-    assert ids(index.search("business", 5, access=UNRESTRICTED)) == ["doc:0"]
+    assert ids(index.search("annual", 5, access=UNRESTRICTED)) == ["doc:0"]
+    assert ids(index.search("business", 5, access=UNRESTRICTED)) == []
+    assert ids(index.search("revenue", 5, access=UNRESTRICTED)) == ["doc:1"]
 
 
 def test_empty_index_returns_nothing(tmp_path: Path) -> None:

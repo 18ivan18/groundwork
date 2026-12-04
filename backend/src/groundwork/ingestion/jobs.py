@@ -92,7 +92,11 @@ class JobQueue(Protocol):
         worker took it back."""
         ...
 
-    async def succeed(self, job_id: str, worker_id: str, *, doc_id: str, chunks: int) -> None: ...
+    async def succeed(
+        self, job_id: str, worker_id: str, *, doc_id: str | None, chunks: int
+    ) -> None:
+        """Done. `doc_id` is the document an ingest stored; None for an index build."""
+        ...
 
     async def fail(
         self, job_id: str, worker_id: str, error: str, *, retry_in: float | None
@@ -235,7 +239,9 @@ class MemoryJobQueue:
             job = self._update(job_id, status=status, progress=progress)
             return not job.cancel_requested
 
-    async def succeed(self, job_id: str, worker_id: str, *, doc_id: str, chunks: int) -> None:
+    async def succeed(
+        self, job_id: str, worker_id: str, *, doc_id: str | None, chunks: int
+    ) -> None:
         async with self._lock:
             if self._owns(job_id, worker_id):
                 self._entries[job_id].locked_by = None

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from collection_builder import doc, write_collection
-from conftest import empty_database
+from conftest import empty_database, window_pipeline
 
 from groundwork.db.pool import Pool
 from groundwork.domain.models import (
@@ -21,7 +21,7 @@ from groundwork.domain.models import (
 )
 from groundwork.ingestion.corpus import corpus_entries
 from groundwork.ingestion.loaders import loader_for
-from groundwork.ingestion.pipeline import ingest_file, prepare_document
+from groundwork.ingestion.pipeline import ingest_file
 from groundwork.ingestion.sync import SyncReport, sync_corpus
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.hybrid import HybridRetriever
@@ -48,13 +48,7 @@ class Library:
         self.retriever = HybridRetriever(FakeEmbedder(), store, sparse, candidates=200, rrf_k=60)
 
     async def sync(self, raw: Path, embedder: FakeEmbedder | None = None) -> SyncReport:
-        return await sync_corpus(
-            corpus_entries(raw),
-            embedder or FakeEmbedder(),
-            self.store,
-            chunk_tokens=100,
-            chunk_overlap=10,
-        )
+        return await sync_corpus(corpus_entries(raw), window_pipeline(embedder), self.store)
 
     async def upload(self, name: str, text: str, collection: str = "uploads") -> str | None:
         """Store a file with no owner and no manifest key, as `ingest_file` does for the evals,
@@ -69,15 +63,7 @@ class Library:
         )
         if doc_id := await self.store.find_document(digest, meta):
             return doc_id
-        prepared = await asyncio.to_thread(
-            prepare_document,
-            loader_for(name)(raw),
-            meta,
-            digest,
-            FakeEmbedder(),
-            chunk_tokens=100,
-            chunk_overlap=10,
-        )
+        prepared = await window_pipeline().prepare(loader_for(name)(raw), meta, digest)
         document = await self.store.add(
             meta, digest, prepared.chunks, prepared.embeddings, publish=True
         )
@@ -296,9 +282,7 @@ async def test_a_sync_with_two_documents_of_one_key_is_refused(
     entries = corpus_entries(write(tmp_path / "v1", {"pager.md": about("pagers")}))
 
     with pytest.raises(ValueError, match="runbooks/pager-md"):
-        await sync_corpus(
-            entries * 2, FakeEmbedder(), library.store, chunk_tokens=100, chunk_overlap=10
-        )
+        await sync_corpus(entries * 2, window_pipeline(), library.store)
 
 
 async def test_text_moved_to_another_document_as_its_own_changes_is_found_there(
@@ -432,9 +416,7 @@ async def test_files_ingested_without_a_key_are_not_removed(
 ) -> None:
     """As the eval scripts ingest them, and as every document was before keys."""
     [entry] = corpus_entries(write(tmp_path / "v1", {"pager.md": about("pagers")}))
-    await ingest_file(
-        entry.path, entry.meta, FakeEmbedder(), library.store, chunk_tokens=100, chunk_overlap=10
-    )
+    await ingest_file(entry.path, entry.meta, window_pipeline(), library.store)
 
     await library.sync(write(tmp_path / "v2", {"disk.md": about("disks")}))
 
@@ -446,13 +428,8 @@ async def store_duplicate(library: Library, raw: Path) -> str:
     and neither can see the other. The upload's document id."""
     [entry] = corpus_entries(raw)
     content = entry.path.read_bytes()
-    prepared = prepare_document(
-        loader_for(entry.path.name)(content),
-        entry.meta,
-        "x",
-        FakeEmbedder(),
-        chunk_tokens=100,
-        chunk_overlap=10,
+    prepared = await window_pipeline().prepare(
+        loader_for(entry.path.name)(content), entry.meta, "x"
     )
     meta = replace(entry.meta, title="mine.md")
     upload = await library.store.add(
@@ -681,9 +658,7 @@ async def test_a_document_that_cannot_be_read_or_loaded_fails_alone(
     entries = corpus_entries(raw)
     (raw / "runbooks" / "disk.md").unlink()
 
-    report = await sync_corpus(
-        entries, FakeEmbedder(), library.store, chunk_tokens=100, chunk_overlap=10
-    )
+    report = await sync_corpus(entries, window_pipeline(), library.store)
 
     assert report.names("failed") == ["broken/broken-pdf", "runbooks/disk-md"]
     assert await library.find("pagers") == ["pager"]
@@ -747,13 +722,11 @@ async def test_errors_name_what_went_wrong_without_the_documents_text(
     entries = corpus_entries(raw)
     (raw / "runbooks" / "disk.md").unlink()
 
-    report = await sync_corpus(
-        entries, Quoting(), library.store, chunk_tokens=100, chunk_overlap=10
-    )
+    report = await sync_corpus(entries, window_pipeline(Quoting()), library.store)
 
     embedding, reading = report.failures
     assert embedding.error is not None and reading.error is not None
-    assert "RuntimeError" in embedding.error and "prepare_document" in embedding.error
+    assert "RuntimeError" in embedding.error and "pipeline.py, _embed" in embedding.error
     assert "FileNotFoundError" in reading.error and "No such file" in reading.error
     assert "pagers" not in repr(report)
 

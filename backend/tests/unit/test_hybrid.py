@@ -33,7 +33,8 @@ BETA = make_meta("BETA", "8-K", collection_id="news", doc_date=date(2025, 6, 30)
 
 
 async def add(store: MemoryStore, meta: DocumentMeta, *texts: str) -> str:
-    chunks = [Chunk("x", "x", text, (), None, 0, 1) for text in texts]
+    # The header context: the title, as an index of the app has it.
+    chunks = [Chunk("x", "x", text, (), None, 0, 1, context=meta.title) for text in texts]
     document = await store.add(meta, meta.title, chunks, FakeEmbedder().embed_documents(texts))
     return document.doc_id
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import empty_database
+from conftest import empty_database, window_pipelines
 
 from groundwork.container import ActiveStore
 from groundwork.domain.models import UNRESTRICTED, Chunk, DocumentMeta, content_hash
@@ -52,10 +52,8 @@ class Setup:
         return IngestWorker(
             self.queue,
             self.store,
-            embedder or FakeEmbedder(),
             data_dir=self.data_dir,
-            chunk_tokens=40,
-            chunk_overlap=5,
+            pipelines=window_pipelines(embedder),
             backoff=lambda _: 0,
             **options,  # type: ignore[arg-type]
         )
