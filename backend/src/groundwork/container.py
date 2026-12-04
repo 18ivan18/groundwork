@@ -262,41 +262,58 @@ class FixedServices:
         return self._services
 
 
-class ActiveServices:
-    """The services of the index that is active now, whichever process activated it.
+class ActiveStore:
+    """The store of the index that is active now, whichever process activated it.
 
-    `current` reads the active row (one row, through the partial unique index on is_active) and,
-    when another index has been activated since, builds that index's store, BM25 cache and
-    services. A request takes them once and keeps them, so its searches, fetches and answer-cache
-    key all name one index. An index embedded with another model than the configured one is never
-    searched: its vectors are not comparable with the questions'. The services in use are kept,
-    and an error logged.
-    """
+    `current` reads the active row (one row, through the partial unique index on is_active) and
+    returns a store for it, the same object while it stays active. An index embedded with
+    another model than `embedder_model` is never used: its vectors are not comparable with the
+    configured model's. The store in use is kept, and an error logged."""
 
-    def __init__(self, pool: Pool, factory: ServiceFactory, first: Services) -> None:
+    def __init__(self, pool: Pool, embedder_model: str, first: PgVectorStore | None = None) -> None:
         self._pool = pool
-        self._factory = factory
-        self._services = first
+        self._model = embedder_model
+        self._store = first
         self._refused: int | None = None
 
-    async def current(self) -> Services:
+    async def current(self) -> PgVectorStore:
         index = await active_index(self._pool)
-        if index is None or index.id == self._services.store.index.id:
-            return self._services
-        model = self._factory.settings.embedding_model
-        if index.spec.embedder_model != model:
+        store = self._store
+        if index is None or (store is not None and index.id == store.index.id):
+            if store is None:
+                raise LookupError("No index is active.")
+            return store
+        if index.spec.embedder_model != self._model:
             if self._refused != index.id:
                 self._refused = index.id
                 logger.error(
-                    "The active index %s was embedded with %s, not %s; still searching %s.",
+                    "The active index %s was embedded with %s, not %s; not using it.",
                     index.name,
                     index.spec.embedder_model,
-                    model,
-                    self._services.store.index.name,
+                    self._model,
                 )
-            return self._services
+            if store is None:
+                raise EmbeddingModelMismatchError(f"The active index {index.name} is not usable.")
+            return store
         logger.info("Following the active index to %s", index.name)
-        self._services = self._factory.services(PgVectorStore(self._pool, index))
+        self._store = PgVectorStore(self._pool, index)
+        return self._store
+
+
+class ActiveServices:
+    """The services of the index active now (ActiveStore), rebuilt when it changes. A request
+    takes them once and keeps them, so its searches, fetches and answer-cache key all name one
+    index."""
+
+    def __init__(self, stores: ActiveStore, factory: ServiceFactory, first: Services) -> None:
+        self._stores = stores
+        self._factory = factory
+        self._services = first
+
+    async def current(self) -> Services:
+        store = await self._stores.current()
+        if store is not self._services.store:
+            self._services = self._factory.services(store)
         return self._services
 
 

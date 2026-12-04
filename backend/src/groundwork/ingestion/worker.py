@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from groundwork.domain.models import DocumentMeta
 from groundwork.ingestion.jobs import INGEST_DOCUMENT, Job, JobQueue, JobStatus
@@ -70,6 +70,12 @@ class IngestRequest:
         return cls(payload["path"], payload["digest"], DocumentMeta(**fields))
 
 
+class StoreSource(Protocol):
+    async def current(self) -> ChunkStore:
+        """The store of the index to write to now."""
+        ...
+
+
 class Cancelled(Exception):
     """The job was cancelled, or taken back from this worker."""
 
@@ -105,8 +111,12 @@ class IngestWorker:
         stale_after: float = 60.0,
         poll_seconds: float = 1.0,
         backoff: Callable[[int], float] = retry_delay,
+        follow: StoreSource | None = None,
     ) -> None:
+        """`follow` names the index to write each job to when the job starts (the active one,
+        in the service); without it every job goes to `store`."""
         self._queue = queue
+        self._follow = follow
         self._store = store
         self._embedder = embedder
         self._data_dir = data_dir
@@ -138,6 +148,8 @@ class IngestWorker:
         job = await self._queue.claim(self.worker_id)
         if job is None:
             return False
+        if self._follow is not None:
+            self._store = await self._follow.current()
         await self._run(job)
         return True
 
@@ -234,7 +246,7 @@ class IngestWorker:
 async def main() -> None:
     # Imported here: the container imports the upload service, which imports this module.
     from groundwork.config import Settings
-    from groundwork.container import app_index, build_embedder, chunking
+    from groundwork.container import ActiveStore, app_index, build_embedder, chunking
     from groundwork.db.pool import open_pool
     from groundwork.ingestion.pg_jobs import PgJobQueue
     from groundwork.retrieval.pgvector_store import PgVectorStore
@@ -257,6 +269,7 @@ async def main() -> None:
             data_dir=settings.data_dir,
             chunk_tokens=chunk_tokens,
             chunk_overlap=chunk_overlap,
+            follow=ActiveStore(pool, settings.embedding_model, store),
         )
         await worker.run(stop)
     finally:

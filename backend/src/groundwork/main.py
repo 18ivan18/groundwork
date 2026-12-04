@@ -29,6 +29,7 @@ from groundwork.auth import USER_HEADER, HeaderAuthenticator
 from groundwork.config import Settings
 from groundwork.container import (
     ActiveServices,
+    ActiveStore,
     Container,
     FixedServices,
     ServicesSource,
@@ -95,11 +96,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await container.store.publish_all()
         factory = service_factory(settings, embedder, router=router, jobs=container.jobs)
         services = factory.services(container.store)
-        source: ServicesSource = (
-            FixedServices(services)
-            if container.pool is None
-            else ActiveServices(container.pool, factory, services)
-        )
+        source: ServicesSource = FixedServices(services)
+        if container.pool is not None and isinstance(container.store, PgVectorStore):
+            stores = ActiveStore(container.pool, settings.embedding_model, container.store)
+            source = ActiveServices(stores, factory, services)
         app.state.services = source
         app.state.embedder = factory.embedder
         app.state.reranker = factory.reranker
