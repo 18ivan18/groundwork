@@ -32,7 +32,11 @@ class Contextualizer(Protocol):
     name: str
     # Exactly what goes in indexes.contextualizer_params, defaults filled in.
     params: Mapping[str, Any]
-    cost: ContextCost
+
+    @property
+    def cost(self) -> ContextCost:
+        """What this contextualizer has spent since it was built."""
+        ...
 
     async def contextualize(
         self, document: Document, text: str, sections: Sequence[Section], chunks: Sequence[Chunk]
