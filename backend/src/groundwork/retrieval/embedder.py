@@ -20,6 +20,9 @@ _QUERY_PREFIXES = {
 
 class Embedder(Protocol):
     dimension: int
+    # The most tokens, as `count` counts them (without the special tokens the model adds), that
+    # the model reads; it silently ignores the rest.
+    max_input_tokens: int
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]: ...
 
@@ -67,6 +70,7 @@ class CachingEmbedder:
         self._model = model
         self._cache = cache
         self.dimension = inner.dimension
+        self.max_input_tokens = inner.max_input_tokens
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         return self._inner.embed_documents(texts)
@@ -99,6 +103,14 @@ class FastEmbedEmbedder:
         # the chunker. This copy counts everything. fastembed has no typed way to reach it.
         model_tokenizer = cast(Any, self._model.model).tokenizer
         self._tokenizer = Tokenizer.from_str(model_tokenizer.to_str())
+        # The input limit is the truncation length, which counts the special tokens; read it
+        # before truncation is turned off.
+        truncation = self._tokenizer.truncation
+        if truncation is None:
+            raise ValueError(f"{model_name}'s tokenizer has no input limit to read")
+        self.max_input_tokens = int(truncation["max_length"]) - (
+            self._tokenizer.num_special_tokens_to_add(False)
+        )
         self._tokenizer.no_truncation()
         self._tokenizer.no_padding()
 
@@ -133,6 +145,9 @@ class SentenceTransformerEmbedder:
         if dimension is None:
             raise ValueError(f"{model_name} does not report an embedding dimension")
         self.dimension = dimension
+        # max_seq_length counts the special tokens, which `count` leaves out.
+        special = self._model.tokenizer.num_special_tokens_to_add()
+        self.max_input_tokens = int(self._model.max_seq_length) - int(special)
         self._batch_size = batch_size
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
@@ -153,8 +168,9 @@ class SentenceTransformerEmbedder:
 class FakeEmbedder:
     """Deterministic bag-of-words vectors: texts sharing words get similar vectors."""
 
-    def __init__(self, dimension: int = 64) -> None:
+    def __init__(self, dimension: int = 64, max_input_tokens: int = 512) -> None:
         self.dimension = dimension
+        self.max_input_tokens = max_input_tokens
 
     def _embed(self, text: str) -> list[float]:
         vector = [0.0] * self.dimension
