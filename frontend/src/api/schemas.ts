@@ -222,3 +222,116 @@ export const ErrorEventSchema = z.object({ message: z.string() });
 
 /** `done`: always last. */
 export const DoneEventSchema = z.object({});
+
+// --- Chunking lab (M6), admin only ------------------------------------------------------------
+
+export const LabIndexStatusSchema = z.enum(["building", "ready", "retired", "failed"]);
+
+/** IndexResponse: one way of chunking, contextualising and embedding the corpus. */
+export const LabIndexSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  chunker: z.string(),
+  chunker_params: z.record(z.string(), z.unknown()),
+  contextualizer: z.string(),
+  contextualizer_params: z.record(z.string(), z.unknown()),
+  embedder_model: z.string(),
+  dimension: z.number(),
+  status: LabIndexStatusSchema,
+  /** The index searches use now. */
+  is_active: z.boolean(),
+  /** Bumped on activation; BM25 and the answer cache follow it. */
+  generation: z.number(),
+  chunks: z.number(),
+  documents: z.number(),
+  created_at: z.string(),
+  /** Why a build failed. */
+  error: z.string().nullable(),
+  build: z.object({
+    seconds: z.number().nullable(),
+    llm_cost_usd: z.number().nullable(),
+    llm_input_tokens: z.number().nullable(),
+    llm_output_tokens: z.number().nullable(),
+    sentences_embedded: z.number().nullable(),
+  }),
+  /** The build_index job while it builds. */
+  job_id: z.string().nullable(),
+});
+
+export const LabIndexListSchema = z.array(LabIndexSchema);
+
+export const LabDocumentSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  collection: z.string(),
+});
+
+export const LabDocumentListSchema = z.array(LabDocumentSchema);
+
+export const LabChunkSchema = z.object({
+  ordinal: z.number(),
+  /** The text that is cited. */
+  text: z.string(),
+  /** What the contextualizer added: indexed, never cited. */
+  context: z.string().nullable(),
+  section_path: z.array(z.string()),
+  char_start: z.number(),
+  char_end: z.number(),
+  token_count: z.number().nullable(),
+  /** The cosine distance a semantic chunk was cut at; null for window chunks. */
+  cut_distance: z.number().nullable(),
+});
+
+export const LabChunkStatsSchema = z.object({
+  count: z.number(),
+  avg_tokens: z.number().nullable(),
+  min_tokens: z.number().nullable(),
+  max_tokens: z.number().nullable(),
+});
+
+export const LabChunksResponseSchema = z.object({
+  document: z.object({
+    id: z.string(),
+    title: z.string(),
+    collection: z.string(),
+    length: z.number(),
+  }),
+  indexes: z.array(
+    z.object({
+      index_id: z.number(),
+      name: z.string(),
+      chunks: z.array(LabChunkSchema),
+      stats: LabChunkStatsSchema,
+    }),
+  ),
+});
+
+export const ComparePassageSchema = z.object({
+  rank: z.number(),
+  document_id: z.string(),
+  title: z.string(),
+  collection: z.string(),
+  section: z.string().nullable(),
+  char_start: z.number(),
+  char_end: z.number(),
+  excerpt: z.string(),
+  dense_rank: z.number().nullable(),
+  sparse_rank: z.number().nullable(),
+  rrf_score: z.number(),
+  rerank_rank: z.number().nullable(),
+  rerank_score: z.number().nullable(),
+  /** Matches the evidence pattern. */
+  evidence: z.boolean(),
+});
+
+export const CompareSideSchema = z.object({
+  index_id: z.number(),
+  name: z.string(),
+  latency_ms: z.number(),
+  best_similarity: z.number().nullable(),
+  /** The rank of the first passage matching the evidence pattern. */
+  evidence_rank: z.number().nullable(),
+  passages: z.array(ComparePassageSchema),
+});
+
+export const CompareResponseSchema = z.object({ a: CompareSideSchema, b: CompareSideSchema });
