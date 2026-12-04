@@ -1,7 +1,7 @@
 """Shared fixtures."""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import psycopg
@@ -12,6 +12,29 @@ from groundwork.config import Settings
 from groundwork.db import databases
 from groundwork.db.pool import Pool, open_pool
 from groundwork.ingestion.corpora_bundle import LOCAL_CORPORA_ENV
+from groundwork.ingestion.pipeline import IndexPipeline, index_pipeline
+from groundwork.retrieval.embedder import Embedder, FakeEmbedder
+from groundwork.retrieval.indexes import IndexSpec
+
+
+def window_pipelines(
+    embedder: Embedder | None = None, chunk_tokens: int = 40, chunk_overlap: int = 5
+) -> Callable[[IndexSpec], IndexPipeline]:
+    """Each index's pipeline, with this window for the test indexes that name none."""
+    defaults = {"chunk_tokens": chunk_tokens, "chunk_overlap": chunk_overlap}
+
+    def pipeline(spec: IndexSpec) -> IndexPipeline:
+        return index_pipeline(spec, embedder or FakeEmbedder(), window_defaults=defaults)
+
+    return pipeline
+
+
+def window_pipeline(
+    embedder: Embedder | None = None, chunk_tokens: int = 100, chunk_overlap: int = 10
+) -> IndexPipeline:
+    """The window-and-header pipeline of a test index."""
+    spec = IndexSpec(name="test", chunker="window", embedder_model="fake", dimension=64)
+    return window_pipelines(embedder, chunk_tokens, chunk_overlap)(spec)
 
 
 @pytest.fixture(autouse=True)

@@ -181,6 +181,12 @@ class Chunk:
     # started this chunk. None for window chunks, a section's first chunk, and a chunk split off
     # an oversized one by size alone.
     cut_distance: float | None = None
+    # What the index's contextualizer put before the chunk for indexing (`chunks.context`): what
+    # is embedded and searched is `indexed_text(chunk)`; what is cited stays `text`. None for no
+    # context.
+    context: str | None = None
+    # The chunk's text in the embedder's tokens, when it was counted.
+    token_count: int | None = None
 
 
 def chunk_header(chunk: Chunk, document: Document) -> str:
@@ -188,14 +194,15 @@ def chunk_header(chunk: Chunk, document: Document) -> str:
     return " · ".join((document.title, *chunk.section_path))
 
 
-def indexed_text(chunk: Chunk, document: Document) -> str:
-    """The text to embed and to index for BM25, which is not the text shown to users.
+def indexed_text(chunk: Chunk) -> str:
+    """The text embedded and indexed for BM25, which is not the text shown to users: the chunk's
+    context on its own line, then its text.
 
-    Filings say "the Company", so without this header a chunk has no link to the company that a
-    question names, and the same passage from three filings looks alike to both retrievers. The
-    title does the same for any document whose text doesn't name its subject.
+    Filings say "the Company", so without the header context a chunk has no link to the company
+    that a question names, and the same passage from three filings looks alike to both
+    retrievers.
     """
-    return f"{chunk_header(chunk, document)}\n{chunk.text}"
+    return chunk.text if chunk.context is None else f"{chunk.context}\n{chunk.text}"
 
 
 def section_label(chunk: Chunk) -> str | None:

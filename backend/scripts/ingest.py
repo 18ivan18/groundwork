@@ -1,6 +1,8 @@
 """Make the active index on Postgres hold exactly the corpus documents in data/raw/, beside the
 users' uploads, which it never changes. Documents that left the corpus are removed, changed ones
 are replaced, and unchanged ones are skipped without embedding, so it is safe and fast to re-run.
+Each document is chunked and contextualized the way the active index is built: an index with LLM
+contexts needs a key for the contextualize task's models, and reuses the contexts cached before.
 
 With no active index yet, it creates and activates the window index the chunking settings
 describe. It publishes once, at the end, so each API worker rebuilds BM25 once: also after a
@@ -26,10 +28,11 @@ from pathlib import Path
 from typing import get_args
 
 from groundwork.config import Settings
-from groundwork.container import app_index, build_embedder, chunking
+from groundwork.container import Pipelines, app_index, build_embedder
 from groundwork.db.pool import open_pool
 from groundwork.ingestion.corpora_bundle import ensure_corpora
 from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
+from groundwork.ingestion.pipeline import PipelineError
 from groundwork.ingestion.sync import SyncOutcome, SyncResult, sync_corpus
 from groundwork.retrieval.pgvector_store import PgVectorStore
 
@@ -80,16 +83,12 @@ async def main() -> None:
     pool = await open_pool(settings.database_url)
     try:
         store = PgVectorStore(pool, await app_index(pool, settings, embedder.dimension))
-        chunk_tokens, chunk_overlap = chunking(store.index, settings)
         print(f"Index: {store.index.name}")
-        report = await sync_corpus(
-            entries,
-            embedder,
-            store,
-            chunk_tokens=chunk_tokens,
-            chunk_overlap=chunk_overlap,
-            on_result=print_result,
-        )
+        try:
+            pipeline = Pipelines(settings, embedder, pool)(store.index.spec)
+        except PipelineError as error:
+            sys.exit(str(error))
+        report = await sync_corpus(entries, pipeline, store, on_result=print_result)
         outcomes = get_args(SyncOutcome)
         print(", ".join(f"{len(report.names(outcome))} {outcome}" for outcome in outcomes))
         for name, generation in report.published.items():

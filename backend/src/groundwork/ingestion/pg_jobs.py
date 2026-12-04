@@ -162,13 +162,20 @@ class PgJobQueue:
             row = await cursor.fetchone()
         return row is not None and not row[0]
 
-    async def succeed(self, job_id: str, worker_id: str, *, doc_id: str, chunks: int) -> None:
+    async def succeed(
+        self, job_id: str, worker_id: str, *, doc_id: str | None, chunks: int
+    ) -> None:
         async with self._pool.connection() as connection:
             await connection.execute(
                 f"UPDATE jobs SET status = 'indexed', progress = 100, document_id = %s, "
                 f"result = %s, error = NULL, locked_by = NULL, updated_at = now() "
                 f"WHERE {_LOCKED}",
-                (int(doc_id), Jsonb({"chunks": chunks}), uuid.UUID(job_id), worker_id),
+                (
+                    None if doc_id is None else int(doc_id),
+                    Jsonb({"chunks": chunks}),
+                    uuid.UUID(job_id),
+                    worker_id,
+                ),
             )
 
     async def fail(

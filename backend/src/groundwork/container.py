@@ -11,7 +11,20 @@ from typing import Protocol
 from groundwork.config import Settings
 from groundwork.db.pool import Pool, open_pool
 from groundwork.domain.users import User
+from groundwork.ingestion.contextualizers import PROMPT_NAME as CONTEXT_PROMPT
+from groundwork.ingestion.contextualizers import (
+    ContextCache,
+    ContextStore,
+    MemoryContextCache,
+)
 from groundwork.ingestion.jobs import JobQueue, MemoryJobQueue
+from groundwork.ingestion.pipeline import (
+    LLM_CONTEXTUALIZERS,
+    ContextLLM,
+    IndexPipeline,
+    PipelineError,
+    index_pipeline,
+)
 from groundwork.ingestion.uploads import UploadService
 from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
@@ -133,13 +146,53 @@ async def app_index(pool: Pool, settings: Settings, dimension: int) -> IndexInfo
     return index
 
 
-def chunking(index: IndexInfo, settings: Settings) -> tuple[int, int]:
-    """(chunk_tokens, chunk_overlap) the index was built with, so uploads are chunked alike."""
-    params = index.spec.chunker_params
-    return (
-        int(params.get("chunk_tokens", settings.chunk_tokens)),
-        int(params.get("chunk_overlap", settings.chunk_overlap)),
-    )
+class Pipelines:
+    """Each index's pipeline (its chunker and contextualizer with the embedder), built anew for
+    every call, so a build's costs are its own. The `contextualize` task's LLM, its newest
+    prompt and the context cache are set up when an index first needs them; without a key for
+    that task, such an index raises PipelineError."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        embedder: Embedder,
+        pool: Pool | None = None,
+        *,
+        router: LLMRouter | None = None,
+    ) -> None:
+        self._settings = settings
+        self._embedder = embedder
+        self._pool = pool
+        self._router = router
+        self._context_llm: ContextLLM | None = None
+
+    def __call__(self, spec: IndexSpec) -> IndexPipeline:
+        settings = self._settings
+        return index_pipeline(
+            spec,
+            self._embedder,
+            context_llm=self.context_llm() if spec.contextualizer in LLM_CONTEXTUALIZERS else None,
+            # Indexes made before M6 name no window: the settings' one is what built them.
+            window_defaults={
+                "chunk_tokens": settings.chunk_tokens,
+                "chunk_overlap": settings.chunk_overlap,
+            },
+        )
+
+    def context_llm(self) -> ContextLLM:
+        if self._context_llm is None:
+            settings = self._settings
+            router = self._router or router_from_config(load_models(settings.models_file), settings)
+            try:
+                llm = router.for_task("contextualize")
+            except ValueError as error:
+                raise PipelineError(str(error)) from error
+            cache: ContextStore = (
+                ContextCache(self._pool) if self._pool is not None else MemoryContextCache()
+            )
+            prompt = load_prompt(CONTEXT_PROMPT, directory=settings.prompts_dir)
+            self._context_llm = ContextLLM(llm, prompt, cache)
+        return self._context_llm
 
 
 def build_reranker(settings: Settings) -> Reranker | None:

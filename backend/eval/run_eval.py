@@ -47,7 +47,7 @@ from pydantic import BaseModel, ConfigDict
 from tsrank import ts_rank_search
 
 from groundwork.config import Settings
-from groundwork.container import build_embedder, build_reranker, make_retriever
+from groundwork.container import Pipelines, build_embedder, build_reranker, make_retriever
 from groundwork.db.databases import open_eval_database
 from groundwork.db.pool import Pool
 from groundwork.domain.models import Access, Document, ScoredPassage
@@ -301,15 +301,9 @@ async def eval_store(
         chunk_tokens, settings.chunk_overlap, settings.embedding_model, embedder.dimension
     )
     store = PgVectorStore(pool, await ensure_index(pool, spec), exact=exact)
+    pipeline = Pipelines(settings, embedder)(spec)
     for entry in entries:
-        await ingest_file(
-            entry.path,
-            entry.meta,
-            embedder,
-            store,
-            chunk_tokens=chunk_tokens,
-            chunk_overlap=settings.chunk_overlap,
-        )
+        await ingest_file(entry.path, entry.meta, pipeline, store)
     return store
 
 
