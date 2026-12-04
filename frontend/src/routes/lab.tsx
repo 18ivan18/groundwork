@@ -1,8 +1,17 @@
-import { createRoute, redirect } from "@tanstack/react-router";
+import { createRoute, redirect, type SearchSchemaInput } from "@tanstack/react-router";
 
 import { AdminOnly } from "@/app/AdminOnly";
 import { ScreenPlaceholder } from "@/components/ScreenPlaceholder";
+import { ChunksPage } from "@/screens/lab/ChunksPage";
+import { ComparePage } from "@/screens/lab/ComparePage";
+import { IndexesPage } from "@/screens/lab/IndexesPage";
 
+import {
+  parseChunksSearch,
+  parseCompareSearch,
+  type ChunksSearch,
+  type CompareSearch,
+} from "./labSearch";
 import { rootRoute } from "./root";
 
 /** Lab pages: admins only. Anyone else gets the same "not found" as an unknown URL. */
@@ -30,24 +39,25 @@ function labPage<TPath extends string>(path: TPath, title: string, milestone: st
   });
 }
 
-export const labIndexesRoute = labPage(
-  "indexes",
-  "Indexes",
-  "M6",
-  "Strategies side by side, build cost, the active alias and a new index form.",
-);
-export const labCompareRoute = labPage(
-  "compare",
-  "Compare",
-  "M6",
-  "One question, two indexes, rank moves and evidence hits.",
-);
-export const labChunksRoute = labPage(
-  "chunks",
-  "Chunk viewer",
-  "M6",
-  "Window versus semantic chunks, with LLM context.",
-);
+export const labIndexesRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "indexes",
+  component: IndexesPage,
+});
+
+export const labCompareRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "compare",
+  validateSearch: (raw: CompareSearch & SearchSchemaInput) => parseCompareSearch(raw),
+  component: ComparePage,
+});
+
+export const labChunksRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "chunks",
+  validateSearch: (raw: ChunksSearch & SearchSchemaInput) => parseChunksSearch(raw),
+  component: ChunksPage,
+});
 export const labEvalsRoute = labPage(
   "evals",
   "Evaluations",
