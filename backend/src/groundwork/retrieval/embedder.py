@@ -146,8 +146,11 @@ class SentenceTransformerEmbedder:
             raise ValueError(f"{model_name} does not report an embedding dimension")
         self.dimension = dimension
         # max_seq_length counts the special tokens, which `count` leaves out.
+        max_length = self._model.max_seq_length
+        if max_length is None:
+            raise ValueError(f"{model_name} does not report a maximum input length")
         special = self._model.tokenizer.num_special_tokens_to_add()
-        self.max_input_tokens = int(self._model.max_seq_length) - int(special)
+        self.max_input_tokens = int(max_length) - int(special)
         self._batch_size = batch_size
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
