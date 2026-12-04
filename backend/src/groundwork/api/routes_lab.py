@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import time
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
@@ -112,7 +113,8 @@ def index_response(listing: IndexListing, job_id: str | None) -> IndexResponse:
         generation=index.generation,
         chunks=listing.chunks,
         documents=listing.documents,
-        created_at=index.created_at,
+        # Always set in Postgres, which the lab needs.
+        created_at=index.created_at or datetime.now(UTC),
         error=index.error,
         build=build_of(index.build_stats),
         job_id=job_id,

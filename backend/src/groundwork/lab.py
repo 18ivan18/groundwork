@@ -36,8 +36,8 @@ class IndexChunk:
     text: str
     context: str | None
     section_path: tuple[str, ...]
-    char_start: int | None
-    char_end: int | None
+    char_start: int
+    char_end: int
     token_count: int | None
     cut_distance: float | None
 
@@ -94,7 +94,9 @@ async def index_chunks(pool: Pool, index_id: int, doc_id: str) -> list[IndexChun
         )
         rows = await cursor.fetchall()
     return [
-        IndexChunk(ordinal, text, context, tuple(path or ()), start, end, tokens, distance)
+        IndexChunk(
+            ordinal, text, context, tuple(path or ()), start or 0, end or 0, tokens, distance
+        )
         for ordinal, text, context, path, start, end, tokens, distance in rows
     ]
 
