@@ -8,7 +8,9 @@ active: the one the app searches.
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
@@ -17,7 +19,7 @@ from psycopg.types.json import Jsonb
 
 from groundwork.db.pool import Pool
 
-IndexStatus = Literal["building", "ready", "retired"]
+IndexStatus = Literal["building", "ready", "retired", "failed"]
 
 # HNSW build parameters, written out rather than left to pgvector's defaults.
 HNSW_M = 16
@@ -26,6 +28,11 @@ HNSW_EF_CONSTRUCTION = 64
 
 class IndexMismatchError(ValueError):
     """An index of that name exists, built some other way."""
+
+
+class IndexStateError(ValueError):
+    """The index is not in a state that allows this: activating one that is not ready or was
+    embedded with another model, retiring the active one, deleting one still in use."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,11 @@ class IndexInfo:
     status: IndexStatus
     generation: int
     is_active: bool
+    created_at: datetime | None = None
+    # Why its build failed, when status is 'failed'.
+    error: str | None = None
+    # What the build took, written when it finished (see `finish_index`).
+    build_stats: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -123,7 +135,7 @@ def vector_cast(index: IndexInfo, table: str | None = None) -> str:
 
 _COLUMNS = (
     "id, name, chunker, chunker_params, contextualizer, contextualizer_params, embedder_model, "
-    "dimension, status, generation, is_active"
+    "dimension, status, generation, is_active, created_at, error, build_stats"
 )
 
 
@@ -140,6 +152,9 @@ def _from_row(row: TupleRow) -> IndexInfo:
         status,
         generation,
         is_active,
+        created_at,
+        error,
+        build_stats,
     ) = row
     spec = IndexSpec(
         name=name,
@@ -150,7 +165,9 @@ def _from_row(row: TupleRow) -> IndexInfo:
         embedder_model=model,
         dimension=dimension,
     )
-    return IndexInfo(index_id, spec, status, generation, is_active)
+    return IndexInfo(
+        index_id, spec, status, generation, is_active, created_at, error, build_stats or {}
+    )
 
 
 async def _create_hnsw(connection: AsyncConnection[TupleRow], index: IndexInfo) -> None:
@@ -169,6 +186,69 @@ async def get_index(pool: Pool, name: str) -> IndexInfo | None:
         )
         row = await cursor.fetchone()
     return _from_row(row) if row else None
+
+
+async def get_index_by_id(pool: Pool, index_id: int) -> IndexInfo | None:
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            f"SELECT {_COLUMNS} FROM indexes WHERE id = %s", (index_id,)
+        )
+        row = await cursor.fetchone()
+    return _from_row(row) if row else None
+
+
+@dataclass(frozen=True)
+class IndexListing:
+    index: IndexInfo
+    chunks: int
+    documents: int
+
+
+async def list_indexes(pool: Pool) -> list[IndexListing]:
+    """Every index, oldest first, with how many chunks and documents it holds."""
+    columns = ", ".join(f"i.{column.strip()}" for column in _COLUMNS.split(","))
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            f"SELECT {columns}, count(c.id), count(DISTINCT c.document_id) FROM indexes i "
+            f"LEFT JOIN chunks c ON c.index_id = i.id GROUP BY i.id ORDER BY i.id"
+        )
+        rows = await cursor.fetchall()
+    return [IndexListing(_from_row(row[:-2]), int(row[-2]), int(row[-1])) for row in rows]
+
+
+async def finish_index(pool: Pool, index_id: int, build_stats: Mapping[str, Any]) -> None:
+    """Record a build that finished: the index is ready to search or activate."""
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE indexes SET status = 'ready', error = NULL, build_stats = %s WHERE id = %s",
+            (Jsonb(dict(build_stats)), index_id),
+        )
+
+
+async def fail_index(pool: Pool, index_id: int, error: str) -> None:
+    """Record a build that failed. The active index never fails: its row is left alone."""
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE indexes SET status = 'failed', error = %s WHERE id = %s AND NOT is_active",
+            (error, index_id),
+        )
+
+
+async def retire_index(pool: Pool, index_id: int) -> None:
+    """Stop offering the index; its chunks stay until it is dropped. Raises IndexStateError for
+    the active index, and LookupError for one that does not exist."""
+    async with pool.connection() as connection, connection.transaction():
+        cursor = await connection.execute(
+            "SELECT is_active FROM indexes WHERE id = %s FOR UPDATE", (index_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise LookupError(f"No index {index_id}")
+        if row[0]:
+            raise IndexStateError("The active index cannot be retired. Activate another first.")
+        await connection.execute(
+            "UPDATE indexes SET status = 'retired' WHERE id = %s", (index_id,)
+        )
 
 
 async def ensure_index(pool: Pool, spec: IndexSpec) -> IndexInfo:
@@ -214,9 +294,30 @@ def _describe(spec: IndexSpec) -> dict[str, Any]:
     }
 
 
-async def activate(pool: Pool, index_id: int) -> None:
-    """Make this the index the app searches, and mark it ready."""
+async def activate(pool: Pool, index_id: int, *, embedder_model: str | None = None) -> None:
+    """Make this the index the app searches, and mark it ready.
+
+    With `embedder_model` the activation is checked, as the lab's is: the index must be ready (or
+    active already) and embedded with that model, or IndexStateError is raised and nothing
+    changes. Scripts that build an index and activate it at once leave it out."""
     async with pool.connection() as connection, connection.transaction():
+        if embedder_model is not None:
+            cursor = await connection.execute(
+                "SELECT status, is_active, embedder_model, name FROM indexes WHERE id = %s "
+                "FOR UPDATE",
+                (index_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise LookupError(f"No index {index_id}")
+            status, is_active, model, name = row
+            if model != embedder_model:
+                raise IndexStateError(
+                    f"Index {name} was embedded with {model}; the app embeds questions with "
+                    f"{embedder_model}."
+                )
+            if status != "ready" and not is_active:
+                raise IndexStateError(f"Index {name} is {status}, not ready.")
         await connection.execute("UPDATE indexes SET is_active = false WHERE is_active")
         await connection.execute(
             "UPDATE indexes SET is_active = true, status = 'ready' WHERE id = %s", (index_id,)

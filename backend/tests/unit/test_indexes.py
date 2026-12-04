@@ -12,11 +12,17 @@ from groundwork.domain.models import Chunk, DocumentMeta, SearchFilters
 from groundwork.retrieval.indexes import (
     IndexMismatchError,
     IndexSpec,
+    IndexStateError,
     activate,
     active_index,
     drop_index,
     ensure_index,
+    fail_index,
+    finish_index,
     get_index,
+    get_index_by_id,
+    list_indexes,
+    retire_index,
     hnsw_index_name,
     mark_unpublished,
     model_slug,
@@ -171,3 +177,80 @@ async def test_a_generic_plan_still_uses_the_partial_hnsw_index(
     assert row is not None
     plan = json.dumps(row[0])
     assert hnsw_index_name(index.id) in plan
+
+
+async def test_a_failed_build_records_its_error(pool: Pool) -> None:
+    index = await ensure_index(pool, SPEC)
+
+    await fail_index(pool, index.id, "The embedder ran out of memory.")
+
+    failed = await get_index(pool, "test")
+    assert failed is not None
+    assert (failed.status, failed.error) == ("failed", "The embedder ran out of memory.")
+
+
+async def test_a_finished_build_records_its_stats_and_is_ready(pool: Pool) -> None:
+    index = await ensure_index(pool, SPEC)
+
+    await finish_index(pool, index.id, {"seconds": 12.5, "chunks": 3})
+
+    ready = await get_index(pool, "test")
+    assert ready is not None
+    assert (ready.status, ready.build_stats, ready.error) == (
+        "ready",
+        {"seconds": 12.5, "chunks": 3},
+        None,
+    )
+    assert not ready.is_active
+
+
+async def test_listing_counts_each_index_s_chunks_and_documents(pool: Pool) -> None:
+    a = PgVectorStore(pool, await ensure_index(pool, SPEC))
+    await ensure_index(pool, replace(SPEC, name="other"))
+    await a.add(document("one"), "h1", [CHUNK, CHUNK], [VECTOR, VECTOR])
+    await a.add(document("two"), "h2", [CHUNK], [VECTOR])
+
+    listed = {item.index.name: (item.chunks, item.documents) for item in await list_indexes(pool)}
+
+    assert listed == {"test": (3, 2), "other": (0, 0)}
+
+
+async def test_the_active_index_cannot_be_retired(pool: Pool) -> None:
+    index = await ensure_index(pool, SPEC)
+    await activate(pool, index.id)
+
+    with pytest.raises(IndexStateError):
+        await retire_index(pool, index.id)
+
+
+async def test_retiring_an_index_keeps_its_chunks(pool: Pool) -> None:
+    store = PgVectorStore(pool, await ensure_index(pool, SPEC))
+    await store.add(document("one"), "h1", [CHUNK], [VECTOR])
+
+    await retire_index(pool, store.index.id)
+
+    retired = await get_index_by_id(pool, store.index.id)
+    assert retired is not None and retired.status == "retired"
+    assert await store.count_chunks() == 1
+
+
+async def test_activating_an_index_of_another_embedder_is_refused(pool: Pool) -> None:
+    current = await ensure_index(pool, SPEC)
+    other = await ensure_index(pool, replace(SPEC, name="other", embedder_model="another"))
+    await finish_index(pool, other.id, {})
+    await activate(pool, current.id)
+
+    with pytest.raises(IndexStateError, match="another"):
+        await activate(pool, other.id, embedder_model="fake")
+
+    active = await active_index(pool)
+    assert active is not None and active.id == current.id
+
+
+async def test_a_checked_activation_needs_a_ready_index(pool: Pool) -> None:
+    building = await ensure_index(pool, SPEC)
+
+    with pytest.raises(IndexStateError, match="building"):
+        await activate(pool, building.id, embedder_model="fake")
+
+    assert await active_index(pool) is None
