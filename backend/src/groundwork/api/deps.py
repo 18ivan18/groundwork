@@ -10,6 +10,7 @@ from groundwork.config import Settings
 from groundwork.container import Container, Services, ServicesSource
 from groundwork.domain.users import User
 from groundwork.ingestion.uploads import UploadService
+from groundwork.lab import LabRetrievers
 from groundwork.library import LibraryService
 from groundwork.qa.cache import AnswerCache
 from groundwork.qa.chat import ChatService
@@ -34,6 +35,15 @@ def get_user(request: Request) -> User:
         return authenticator.authenticate(request.headers)
     except UnauthenticatedError as error:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
+
+
+def require_admin(request: Request) -> User:
+    """The admin, for admin-only routes. Anyone else, signed in or not, gets exactly what an
+    unknown route gives, so the routes' existence is not revealed (rule 8)."""
+    user = get_optional_user(request)
+    if user is None or not user.is_admin:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+    return user
 
 
 def get_optional_user(request: Request) -> User | None:
@@ -93,7 +103,16 @@ def get_library(request: Request, store: StoreDep) -> LibraryService:
     return LibraryService(store, container.jobs, data_dir=container.settings.data_dir)
 
 
+def get_lab(request: Request) -> LabRetrievers:
+    lab = cast(LabRetrievers | None, getattr(request.app.state, "lab", None))
+    if lab is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The lab needs the database.")
+    return lab
+
+
 CurrentUser = Annotated[User, Depends(get_user)]
+AdminUser = Annotated[User, Depends(require_admin)]
+LabDep = Annotated[LabRetrievers, Depends(get_lab)]
 OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 LibraryDep = Annotated[LibraryService, Depends(get_library)]
 ContainerDep = Annotated[Container, Depends(get_container)]

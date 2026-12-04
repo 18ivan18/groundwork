@@ -374,3 +374,46 @@ async def drop_index(pool: Pool, index_id: int) -> None:
     async with pool.connection() as connection, connection.transaction():
         await connection.execute(f"DROP INDEX IF EXISTS {hnsw_index_name(_int(index_id))}")
         await connection.execute("DELETE FROM indexes WHERE id = %s", (index_id,))
+
+
+async def delete_retired_index(pool: Pool, index_id: int) -> None:
+    """Drop an index that is retired or failed, as `drop_index`. Raises IndexStateError for any
+    other, and LookupError for one that does not exist."""
+    async with pool.connection() as connection, connection.transaction():
+        cursor = await connection.execute(
+            "SELECT status, is_active FROM indexes WHERE id = %s FOR UPDATE", (index_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise LookupError(f"No index {index_id}")
+        status, is_active = row
+        if is_active or status not in ("retired", "failed"):
+            raise IndexStateError("Only a retired or failed index can be deleted. Retire it first.")
+        await connection.execute(f"DROP INDEX IF EXISTS {hnsw_index_name(_int(index_id))}")
+        await connection.execute("DELETE FROM indexes WHERE id = %s", (index_id,))
+
+
+async def restart_build(pool: Pool, index_id: int) -> None:
+    """Mark a failed index as building again, for a new build job."""
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE indexes SET status = 'building', error = NULL "
+            "WHERE id = %s AND status = 'failed'",
+            (index_id,),
+        )
+
+
+BUILD_INDEX = "build_index"
+
+
+async def latest_build_jobs(pool: Pool) -> dict[int, str]:
+    """The newest `build_index` job of each index that has one, by index id."""
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            "SELECT DISTINCT ON ((payload->>'index_id')::int) (payload->>'index_id')::int, id "
+            "FROM jobs WHERE kind = %s AND payload ? 'index_id' "
+            "ORDER BY (payload->>'index_id')::int, created_at DESC",
+            (BUILD_INDEX,),
+        )
+        rows = await cursor.fetchall()
+    return {int(index_id): str(job_id) for index_id, job_id in rows}

@@ -20,10 +20,11 @@ from groundwork.api import (
     routes_documents,
     routes_health,
     routes_jobs,
+    routes_lab,
     routes_library,
     routes_users,
 )
-from groundwork.api.deps import get_user
+from groundwork.api.deps import get_user, require_admin
 from groundwork.api.schemas import ErrorResponse
 from groundwork.auth import USER_HEADER, HeaderAuthenticator
 from groundwork.config import Settings
@@ -42,6 +43,7 @@ from groundwork.db.pool import open_pool
 from groundwork.db.users import sync_users
 from groundwork.domain.users import load_users
 from groundwork.ingestion.pg_jobs import PgJobQueue
+from groundwork.lab import LabRetrievers
 from groundwork.llm.base import LLMError
 from groundwork.llm.routing import LLMRouter
 from groundwork.observability.tracing import configure_tracing, request_id, set_attributes, span
@@ -101,8 +103,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             stores = ActiveStore(container.pool, settings.embedding_model, container.store)
             source = ActiveServices(stores, factory, services)
         app.state.services = source
-        app.state.embedder = factory.embedder
-        app.state.reranker = factory.reranker
+        if container.pool is not None:
+            app.state.lab = LabRetrievers(
+                settings, container.pool, factory.embedder, factory.reranker
+            )
         app.state.llm_model = services.qa.model
         app.state.rewriter = services.rewriter
         yield
@@ -178,6 +182,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
             {"name": "health", "description": "Service status."},
             {"name": "users", "description": "The demo users and the current user."},
             {"name": "config", "description": "Limits for clients to apply."},
+            {"name": "lab", "description": "The chunking lab: indexes, chunks and compare."},
         ],
         responses={500: {"model": ErrorResponse, "description": "An unexpected error."}},
         lifespan=lifespan,
@@ -192,6 +197,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     app.state.container = None if store is None else Container(settings, store, app.state.users)
     # Set by the lifespan; tests that skip it override the dependencies that need it.
     app.state.services = None
+    app.state.lab = None
 
     app.add_middleware(
         CORSMiddleware,
@@ -224,4 +230,6 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
         app.include_router(
             module.router, prefix="/api", dependencies=authenticated, responses=unauthenticated
         )
+    # Admin only, and for anyone else, signed in or not, exactly an unknown route: no 401.
+    app.include_router(routes_lab.router, prefix="/api", dependencies=[Depends(require_admin)])
     return app
