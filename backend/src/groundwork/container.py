@@ -1,10 +1,12 @@
 """Wires settings to the application's long-lived objects."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from groundwork.config import Settings
 from groundwork.db.pool import Pool, open_pool
@@ -13,7 +15,7 @@ from groundwork.ingestion.jobs import JobQueue, MemoryJobQueue
 from groundwork.ingestion.uploads import UploadService
 from groundwork.llm.routing import LLMRouter, load_models
 from groundwork.llm.routing import build_router as router_from_config
-from groundwork.prompts.loader import load_prompt
+from groundwork.prompts.loader import Prompt, load_prompt
 from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.rewrite import REWRITE_MAX_TOKENS, QueryRewriter
@@ -39,6 +41,8 @@ from groundwork.retrieval.reranker import FastEmbedReranker, Reranker
 from groundwork.retrieval.sparse import SparseCache, SparseSource
 from groundwork.retrieval.store import ChunkStore
 
+logger = logging.getLogger(__name__)
+
 
 class EmbeddingModelMismatchError(ValueError):
     """The index was built with another model. Mixing models gives meaningless similarities."""
@@ -47,6 +51,7 @@ class EmbeddingModelMismatchError(ValueError):
 @dataclass(frozen=True)
 class Container:
     settings: Settings
+    # The index active when the server started. Requests use the one active now (ActiveServices).
     store: ChunkStore
     # Loaded at startup so a broken file stops the server at once.
     users: Mapping[str, User]
@@ -56,12 +61,15 @@ class Container:
     conversations: ConversationStore | None = None
     # Postgres only, like `conversations`: without it nothing is cached.
     answer_cache: AnswerCache | None = None
+    # Postgres only: the lab's index registry. None in tests without a database.
+    pool: Pool | None = None
 
 
 @dataclass(frozen=True)
 class Services:
-    """The objects that need the embedding model and the LLM, built once a server starts."""
+    """One index's store and the objects that search it or write to it."""
 
+    store: ChunkStore
     qa: QAService
     uploads: UploadService
     rewriter: QueryRewriter
@@ -162,6 +170,70 @@ def make_retriever(
     )
 
 
+@dataclass(frozen=True)
+class ServiceFactory:
+    """What every index's services share, built once: the LLMs, the prompt, the query embedder
+    and the re-ranker. `services` binds them to one index's store."""
+
+    settings: Settings
+    router: LLMRouter
+    prompt: Prompt
+    embedder: Embedder
+    reranker: Reranker | None
+    jobs: JobQueue
+    rewriter: QueryRewriter
+
+    def services(self, store: ChunkStore) -> Services:
+        settings = self.settings
+        # The generation is read before every search (one row by primary key), so a change made
+        # through any API worker reaches the next search in every other one.
+        sparse = SparseCache(store, bm25_root(settings), check_seconds=0)
+        retriever = make_retriever(settings, self.embedder, store, sparse, self.reranker)
+        return Services(
+            store=store,
+            qa=QAService(
+                retriever,
+                self.router.for_task("answer"),
+                self.prompt,
+                top_k=settings.top_k,
+                min_relevance=settings.min_relevance,
+                max_tokens=settings.llm_max_tokens,
+                token_budget=self.router.request_token_budget,
+            ),
+            uploads=UploadService(
+                store,
+                self.jobs,
+                data_dir=settings.data_dir,
+                max_bytes=settings.max_upload_mb * 1024 * 1024,
+            ),
+            rewriter=self.rewriter,
+        )
+
+
+def service_factory(
+    settings: Settings,
+    embedder: Embedder | None = None,
+    *,
+    router: LLMRouter | None = None,
+    jobs: JobQueue | None = None,
+) -> ServiceFactory:
+    """`router` when the caller built it already; `jobs` is where uploads are queued, and
+    scripts that only ask questions leave it out."""
+    # The LLM and the prompt come first: a bad setting should fail before the embedder loads.
+    router = router or build_router(settings)
+    prompt = load_prompt("answer", directory=settings.prompts_dir)
+    embedder = embedder or build_embedder(settings)
+    return ServiceFactory(
+        settings,
+        router,
+        prompt,
+        query_embedder(settings, embedder),
+        build_reranker(settings),
+        jobs if jobs is not None else MemoryJobQueue(),
+        build_rewriter(settings, router),
+    )
+
+
 def build_services(
     settings: Settings,
     store: ChunkStore,
@@ -170,36 +242,62 @@ def build_services(
     router: LLMRouter | None = None,
     jobs: JobQueue | None = None,
 ) -> Services:
-    """`router` when the caller built it already; `jobs` is where uploads are queued, and
-    scripts that only ask questions leave it out."""
-    # The LLM and the prompt come first: a bad setting should fail before the embedder loads.
-    router = router or build_router(settings)
-    prompt = load_prompt("answer", directory=settings.prompts_dir)
-    embedder = embedder or build_embedder(settings)
-    # The generation is read before every search (one row by primary key), so a change made
-    # through any API worker reaches the next search in every other one.
-    sparse = SparseCache(store, bm25_root(settings), check_seconds=0)
-    retriever = make_retriever(
-        settings, query_embedder(settings, embedder), store, sparse, build_reranker(settings)
-    )
-    return Services(
-        qa=QAService(
-            retriever,
-            router.for_task("answer"),
-            prompt,
-            top_k=settings.top_k,
-            min_relevance=settings.min_relevance,
-            max_tokens=settings.llm_max_tokens,
-            token_budget=router.request_token_budget,
-        ),
-        uploads=UploadService(
-            store,
-            jobs if jobs is not None else MemoryJobQueue(),
-            data_dir=settings.data_dir,
-            max_bytes=settings.max_upload_mb * 1024 * 1024,
-        ),
-        rewriter=build_rewriter(settings, router),
-    )
+    """The services of one index, for scripts."""
+    return service_factory(settings, embedder, router=router, jobs=jobs).services(store)
+
+
+class ServicesSource(Protocol):
+    async def current(self) -> Services:
+        """The services of the index to use for this request."""
+        ...
+
+
+class FixedServices:
+    """One index's services, always: for an app given its store, as tests give it."""
+
+    def __init__(self, services: Services) -> None:
+        self._services = services
+
+    async def current(self) -> Services:
+        return self._services
+
+
+class ActiveServices:
+    """The services of the index that is active now, whichever process activated it.
+
+    `current` reads the active row (one row, through the partial unique index on is_active) and,
+    when another index has been activated since, builds that index's store, BM25 cache and
+    services. A request takes them once and keeps them, so its searches, fetches and answer-cache
+    key all name one index. An index embedded with another model than the configured one is never
+    searched: its vectors are not comparable with the questions'. The services in use are kept,
+    and an error logged.
+    """
+
+    def __init__(self, pool: Pool, factory: ServiceFactory, first: Services) -> None:
+        self._pool = pool
+        self._factory = factory
+        self._services = first
+        self._refused: int | None = None
+
+    async def current(self) -> Services:
+        index = await active_index(self._pool)
+        if index is None or index.id == self._services.store.index.id:
+            return self._services
+        model = self._factory.settings.embedding_model
+        if index.spec.embedder_model != model:
+            if self._refused != index.id:
+                self._refused = index.id
+                logger.error(
+                    "The active index %s was embedded with %s, not %s; still searching %s.",
+                    index.name,
+                    index.spec.embedder_model,
+                    model,
+                    self._services.store.index.name,
+                )
+            return self._services
+        logger.info("Following the active index to %s", index.name)
+        self._services = self._factory.services(PgVectorStore(self._pool, index))
+        return self._services
 
 
 @dataclass(frozen=True)

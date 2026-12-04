@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from groundwork.api.answers import render_reply
 from groundwork.auth import Authenticator, UnauthenticatedError
 from groundwork.config import Settings
-from groundwork.container import Container
+from groundwork.container import Container, Services, ServicesSource
 from groundwork.domain.users import User
 from groundwork.ingestion.uploads import UploadService
 from groundwork.library import LibraryService
@@ -16,6 +16,7 @@ from groundwork.qa.chat import ChatService
 from groundwork.qa.conversations import ConversationStore
 from groundwork.qa.rewrite import QueryRewriter
 from groundwork.qa.service import QAService
+from groundwork.retrieval.store import ChunkStore
 
 
 # app.state is untyped; main.py is the only writer, so these casts are safe.
@@ -44,12 +45,28 @@ def get_optional_user(request: Request) -> User | None:
         return None
 
 
-def get_qa_service(request: Request) -> QAService:
-    return cast(QAService, request.app.state.qa_service)
+async def get_services(request: Request) -> Services | None:
+    """The services of the index active now, read once per request so that everything a request
+    does uses one index. None when the lifespan did not run (tests that override what needs it)."""
+    source = cast(ServicesSource | None, request.app.state.services)
+    return None if source is None else await source.current()
 
 
-def get_upload_service(request: Request) -> UploadService:
-    return cast(UploadService, request.app.state.upload_service)
+ServicesDep = Annotated[Services | None, Depends(get_services)]
+
+
+def get_store(request: Request, services: ServicesDep) -> ChunkStore:
+    return get_container(request).store if services is None else services.store
+
+
+def get_qa_service(services: ServicesDep) -> QAService:
+    assert services is not None, "The lifespan builds the QA service"
+    return services.qa
+
+
+def get_upload_service(services: ServicesDep) -> UploadService:
+    assert services is not None, "The lifespan builds the upload service"
+    return services.uploads
 
 
 def get_conversations(request: Request) -> ConversationStore:
@@ -68,9 +85,12 @@ def get_answer_cache(request: Request) -> AnswerCache | None:
     return get_container(request).answer_cache
 
 
-def get_library(request: Request) -> LibraryService:
+StoreDep = Annotated[ChunkStore, Depends(get_store)]
+
+
+def get_library(request: Request, store: StoreDep) -> LibraryService:
     container = get_container(request)
-    return LibraryService(container.store, container.jobs, data_dir=container.settings.data_dir)
+    return LibraryService(store, container.jobs, data_dir=container.settings.data_dir)
 
 
 CurrentUser = Annotated[User, Depends(get_user)]
@@ -90,11 +110,9 @@ def get_chat(
     rewriter: RewriterDep,
     conversations: ConversationsDep,
     cache: AnswerCacheDep,
-    container: ContainerDep,
+    store: StoreDep,
 ) -> ChatService:
-    return ChatService(
-        service, rewriter, conversations, container.store, render=render_reply, cache=cache
-    )
+    return ChatService(service, rewriter, conversations, store, render=render_reply, cache=cache)
 
 
 ChatDep = Annotated[ChatService, Depends(get_chat)]

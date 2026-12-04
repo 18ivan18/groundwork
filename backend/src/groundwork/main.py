@@ -28,11 +28,14 @@ from groundwork.api.schemas import ErrorResponse
 from groundwork.auth import USER_HEADER, HeaderAuthenticator
 from groundwork.config import Settings
 from groundwork.container import (
+    ActiveServices,
     Container,
+    FixedServices,
+    ServicesSource,
     app_index,
     build_embedder,
     build_router,
-    build_services,
+    service_factory,
 )
 from groundwork.db.pool import open_pool
 from groundwork.db.users import sync_users
@@ -84,17 +87,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 PgJobQueue(pool),
                 ConversationStore(pool),
                 AnswerCache(pool),
+                pool,
             )
         container: Container = app.state.container
         # What a process that died before publishing wrote, in every index: a sync also takes
         # documents out of the ones the app does not search.
         await container.store.publish_all()
-        services = build_services(
-            settings, container.store, embedder, router=router, jobs=container.jobs
+        factory = service_factory(settings, embedder, router=router, jobs=container.jobs)
+        services = factory.services(container.store)
+        source: ServicesSource = (
+            FixedServices(services)
+            if container.pool is None
+            else ActiveServices(container.pool, factory, services)
         )
-        app.state.qa_service = services.qa
+        app.state.services = source
+        app.state.embedder = factory.embedder
+        app.state.reranker = factory.reranker
         app.state.llm_model = services.qa.model
-        app.state.upload_service = services.uploads
         app.state.rewriter = services.rewriter
         yield
     finally:
@@ -181,6 +190,8 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     app.state.users = load_users(settings.users_file)
     app.state.authenticator = HeaderAuthenticator(app.state.users)
     app.state.container = None if store is None else Container(settings, store, app.state.users)
+    # Set by the lifespan; tests that skip it override the dependencies that need it.
+    app.state.services = None
 
     app.add_middleware(
         CORSMiddleware,

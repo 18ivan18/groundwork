@@ -246,9 +246,7 @@ async def retire_index(pool: Pool, index_id: int) -> None:
             raise LookupError(f"No index {index_id}")
         if row[0]:
             raise IndexStateError("The active index cannot be retired. Activate another first.")
-        await connection.execute(
-            "UPDATE indexes SET status = 'retired' WHERE id = %s", (index_id,)
-        )
+        await connection.execute("UPDATE indexes SET status = 'retired' WHERE id = %s", (index_id,))
 
 
 async def ensure_index(pool: Pool, spec: IndexSpec) -> IndexInfo:

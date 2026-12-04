@@ -21,11 +21,11 @@ from groundwork.retrieval.indexes import (
     finish_index,
     get_index,
     get_index_by_id,
-    list_indexes,
-    retire_index,
     hnsw_index_name,
+    list_indexes,
     mark_unpublished,
     model_slug,
+    retire_index,
     window_spec,
 )
 from groundwork.retrieval.pgvector_store import PgVectorStore
