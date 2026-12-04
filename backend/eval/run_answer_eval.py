@@ -28,7 +28,8 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,7 +50,14 @@ from run_eval import (
 )
 
 from groundwork.config import Settings
-from groundwork.container import build_router, build_services, open_app_store
+from groundwork.container import (
+    AppStore,
+    build_embedder,
+    build_router,
+    build_services,
+    open_app_store,
+)
+from groundwork.db.databases import open_eval_database
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters, section_label
 from groundwork.ingestion.corpora_bundle import corpora_version, ensure_corpora
 from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
@@ -58,6 +66,8 @@ from groundwork.llm.base import LLMError, RateLimitError
 from groundwork.llm.routing import LLMRouter
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import Answer, QAService
+from groundwork.retrieval.indexes import get_index
+from groundwork.retrieval.pgvector_store import PgVectorStore
 
 EVAL_DIR = Path(__file__).parent
 RUNS_DIR = EVAL_DIR / "answer_runs"
@@ -598,17 +608,37 @@ def latest_run() -> str | None:
     return runs[-1].stem if runs else None
 
 
+@asynccontextmanager
+async def open_eval_index(settings: Settings, name: str) -> AsyncIterator[AppStore]:
+    """An index the chunking lab built in the eval database, which is not emptied. Exits unless
+    it is ready and embedded with the configured model."""
+    embedder = await asyncio.to_thread(build_embedder, settings)
+    pool = await open_eval_database(settings.database_url, empty=False)
+    try:
+        index = await get_index(pool, name)
+        if index is None or index.status != "ready":
+            sys.exit(f"The eval database has no ready index {name}: run eval/run_chunking_lab.py.")
+        if index.spec.embedder_model != settings.embedding_model:
+            sys.exit(f"Index {name} is embedded with {index.spec.embedder_model}, not the app's.")
+        yield AppStore(PgVectorStore(pool, index), embedder)
+    finally:
+        await pool.close()
+
+
 async def ask(
     settings: Settings, args: argparse.Namespace, questions: list[Question], version: str | None
 ) -> int:
-    """Ask on the app's active index. The exit status: 2 when a rate limit stopped the run."""
+    """Ask on the app's active index, or with --index on one the chunking lab built in the eval
+    database. The exit status: 2 when a rate limit stopped the run."""
     router = build_router(settings)
     if not args.fallback:
         # One model per run, so its numbers are that model's: a fallback would mix in another.
         answer = router.for_task("answer")
         router = replace(router, tasks={**router.tasks, "answer": answer.only_first()})
-    async with open_app_store(settings) as opened:
+    opener = open_eval_index(settings, args.index) if args.index else open_app_store(settings)
+    async with opener as opened:
         header = run_header(settings, router, await opened.store.count_chunks(), version)
+        header["index"] = opened.store.index.name
         name = args.run or default_run_name(header["model"])
         path = RUNS_DIR / f"{name}.jsonl"
         records = read_run(path)
@@ -635,6 +665,11 @@ def main() -> None:
     parser.add_argument("--only", help="Comma-separated question ids to ask (again).")
     parser.add_argument(
         "--collections", help="Comma-separated collections whose questions to ask or score."
+    )
+    parser.add_argument(
+        "--index",
+        help="With ask: search this index of the eval database (eval/run_chunking_lab.py), not "
+        "the app's active one.",
     )
     parser.add_argument("--tokens-per-minute", type=int, default=DEFAULT_TOKENS_PER_MINUTE)
     parser.add_argument(

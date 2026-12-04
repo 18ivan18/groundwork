@@ -405,12 +405,17 @@ def report_groups(
     return groups
 
 
-def gate_table(answerable: list[float], off_topic: list[float], in_domain: list[float]) -> str:
+def gate_table(
+    answerable: list[float],
+    off_topic: list[float],
+    in_domain: list[float],
+    thresholds: Sequence[float] = THRESHOLDS,
+) -> str:
     lines = [
         "| Threshold | Answerable kept | Off-topic blocked | In-domain unanswerable blocked |",
         "|---|---|---|---|",
     ]
-    for threshold in THRESHOLDS:
+    for threshold in thresholds:
         kept = share_at_or_above(answerable, threshold)
         blocked_off = len(off_topic) - share_at_or_above(off_topic, threshold)
         blocked_in = len(in_domain) - share_at_or_above(in_domain, threshold)
