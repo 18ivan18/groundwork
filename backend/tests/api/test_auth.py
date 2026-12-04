@@ -6,6 +6,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 OPEN = {"/api/health", "/api/users"}
+# Admin only, and to anyone else exactly an unknown route, so a 404 rather than a 401
+# (test_lab_api.py).
+ADMIN_ONLY = "/api/lab/"
 
 
 def routes(app: FastAPI) -> list[tuple[str, str]]:
@@ -24,7 +27,7 @@ def test_every_route_but_the_open_ones_refuses_an_unknown_user(
     client = TestClient(app, headers=headers)
     checked = []
     for method, path in routes(app):
-        if path in OPEN:
+        if path in OPEN or path.startswith(ADMIN_ONLY):
             continue
         response = client.request(method, path)
         assert response.status_code == 401, f"{method} {path}"

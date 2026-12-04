@@ -504,3 +504,230 @@ class AnswerEvent(AnswerBody):
 
 class ErrorEvent(BaseModel):
     message: str = Field(description="A message that is safe to show to users.")
+
+
+# The chunking lab (#80). Admin only.
+
+ChunkerName = Literal["window", "semantic"]
+ContextualizerName = Literal["none", "header", "llm", "header+llm"]
+IndexStatusName = Literal["building", "ready", "retired", "failed"]
+SearchModeName = Literal["reranked", "hybrid", "dense", "sparse"]
+
+
+class _StrictParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    def check(self) -> None:
+        """Rules between fields. Raises ValueError."""
+
+
+class WindowParams(_StrictParams):
+    chunk_tokens: int = Field(ge=20, le=8192, description="Tokens per chunk at most.")
+    chunk_overlap: int = Field(ge=0, description="Tokens each chunk shares with the one before.")
+
+    def check(self) -> None:
+        if self.chunk_overlap >= self.chunk_tokens:
+            raise ValueError("chunk_overlap must be smaller than chunk_tokens")
+
+
+class SemanticParams(_StrictParams):
+    breakpoint: Literal["percentile", "std"] = Field(
+        description="How the cut threshold is read from the distances between sentences."
+    )
+    threshold: float = Field(
+        gt=0, le=100, description="The percentile (90, 95) or the standard deviations (1.0, 1.5)."
+    )
+    buffer: Literal[0, 1] = Field(description="Neighbouring sentences embedded with each one.")
+    min_tokens: int = Field(ge=1, description="Smaller chunks are merged into a neighbour.")
+    max_tokens: int = Field(ge=20, le=8192, description="Larger chunks are split by the window.")
+
+    def check(self) -> None:
+        if self.min_tokens >= self.max_tokens:
+            raise ValueError("min_tokens must be smaller than max_tokens")
+        if self.breakpoint == "percentile" and self.threshold < 1:
+            raise ValueError("a percentile threshold is between 1 and 100")
+
+
+class NoParams(_StrictParams):
+    """For a contextualizer that takes none."""
+
+
+class LLMContextParams(_StrictParams):
+    max_context_tokens: int | None = Field(
+        default=None, ge=1, le=400, description="The written context is cut to this many tokens."
+    )
+    max_document_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Above this, the model gets the chunk's section, title and outline instead "
+        "of the whole document.",
+    )
+    requests_per_minute: int | None = Field(
+        default=None, ge=1, description="Paces the LLM calls; null for no pacing."
+    )
+
+
+CHUNKER_PARAMS: dict[str, type[_StrictParams]] = {
+    "window": WindowParams,
+    "semantic": SemanticParams,
+}
+CONTEXTUALIZER_PARAMS: dict[str, type[_StrictParams]] = {
+    "none": NoParams,
+    "header": NoParams,
+    "llm": LLMContextParams,
+    "header+llm": LLMContextParams,
+}
+
+
+class CreateIndexRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "chunker": "window",
+                    "chunker_params": {"chunk_tokens": 320, "chunk_overlap": 40},
+                    "contextualizer": "header+llm",
+                    "contextualizer_params": {"max_context_tokens": 80},
+                }
+            ]
+        }
+    )
+
+    chunker: ChunkerName = Field(description="How documents are cut into chunks.")
+    chunker_params: dict[str, JsonValue] = Field(description="The chunker's parameters.")
+    contextualizer: ContextualizerName = Field(
+        default="header", description="What is prepended to each chunk for indexing."
+    )
+    contextualizer_params: dict[str, JsonValue] = Field(
+        default={}, description="The contextualizer's parameters."
+    )
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.+_-]{0,62}$")] | None = Field(
+        default=None, description="The index's name; derived from its spec when left out."
+    )
+
+
+class IndexBuild(BaseModel):
+    seconds: float | None = Field(description="How long the build took; null until it finished.")
+    llm_cost_usd: float | None = Field(description="What the LLM contexts cost, in US dollars.")
+    llm_input_tokens: int | None = Field(description="Tokens sent to the contextualizing LLM.")
+    llm_output_tokens: int | None = Field(description="Tokens the contextualizing LLM wrote.")
+    sentences_embedded: int | None = Field(
+        description="Sentences the semantic chunker embedded to find its cuts."
+    )
+
+
+class IndexResponse(BaseModel):
+    id: int = Field(description="The index's ID.")
+    name: str = Field(description="The index's unique name.")
+    chunker: str = Field(description="How documents are cut into chunks.")
+    chunker_params: dict[str, JsonValue] = Field(description="The chunker's parameters.")
+    contextualizer: str = Field(description="What is prepended to each chunk for indexing.")
+    contextualizer_params: dict[str, JsonValue] = Field(
+        description="The contextualizer's parameters."
+    )
+    embedder_model: str = Field(description="The model the chunks were embedded with.")
+    dimension: int = Field(description="The embedding dimension.")
+    status: IndexStatusName = Field(description="Where the index is in its life.")
+    is_active: bool = Field(description="True for the index the app searches.")
+    generation: int = Field(description="Moves each time the index's chunks are published.")
+    chunks: int = Field(description="Chunks the index holds.")
+    documents: int = Field(description="Documents the index holds chunks of.")
+    created_at: datetime = Field(description="When the index was created.")
+    error: str | None = Field(description="Why the build failed; null unless it did.")
+    build: IndexBuild = Field(description="What building the index took.")
+    job_id: str | None = Field(description="The latest build job's ID; null for none.")
+
+
+class LabDocument(BaseModel):
+    id: str = Field(description="The document's ID.")
+    title: str = Field(description="The document's title.")
+    collection: str = Field(description="The collection the document belongs to.")
+
+
+class LabChunkDocument(LabDocument):
+    length: int = Field(description="Characters of text, as far as the chunks reach.")
+
+
+class LabChunk(BaseModel):
+    ordinal: int = Field(description="The chunk's position in the document, from 0.")
+    text: str = Field(description="The chunk's text, verbatim: what is cited.")
+    context: str | None = Field(description="What was prepended for indexing; never cited.")
+    section_path: list[str] = Field(description="The headings the chunk sits under.")
+    char_start: int = Field(description="Where the chunk starts in the document's text.")
+    char_end: int = Field(description="Where the chunk ends in the document's text.")
+    token_count: int | None = Field(description="The chunk's tokens; null if not recorded.")
+    cut_distance: float | None = Field(
+        description="The cosine distance a semantic chunk was cut at; null for window chunks."
+    )
+
+
+class LabChunkStats(BaseModel):
+    count: int = Field(description="Chunks of the document in this index.")
+    avg_tokens: float | None = Field(description="Mean tokens per chunk; null if not recorded.")
+    min_tokens: int | None = Field(description="Fewest tokens in a chunk.")
+    max_tokens: int | None = Field(description="Most tokens in a chunk.")
+
+
+class LabIndexChunks(BaseModel):
+    index_id: int = Field(description="The index's ID.")
+    name: str = Field(description="The index's name.")
+    chunks: list[LabChunk] = Field(description="The document's chunks in this index, in order.")
+    stats: LabChunkStats = Field(description="Sizes of those chunks.")
+
+
+class LabChunksResponse(BaseModel):
+    document: LabChunkDocument = Field(description="The document.")
+    indexes: list[LabIndexChunks] = Field(description="Its chunks, per index asked for.")
+
+
+class CompareRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    question: str = Field(min_length=3, max_length=1000, description="The question to search.")
+    index_a: int = Field(description="The first index's ID.")
+    index_b: int = Field(description="The second index's ID.")
+    as_user: str = Field(description="Search with this user's access, not the admin's.")
+    mode: SearchModeName = Field(default="reranked", description="Which retrieval to run.")
+    evidence: str | None = Field(
+        default=None,
+        max_length=500,
+        description="A regular expression; passages whose text matches it are marked.",
+    )
+    filters: AskFilters | None = Field(default=None, description="Limits on what is searched.")
+    top_k: int | None = Field(default=None, ge=1, le=50, description="Passages per side.")
+
+
+class ComparePassage(BaseModel):
+    rank: int = Field(description="The passage's rank, from 1.")
+    document_id: str = Field(description="The document's ID.")
+    title: str = Field(description="The document's title.")
+    collection: str = Field(description="The document's collection.")
+    section: str | None = Field(description="The heading path, joined; null without headings.")
+    char_start: int = Field(description="Where the chunk starts in the document's text.")
+    char_end: int = Field(description="Where the chunk ends in the document's text.")
+    excerpt: str = Field(description="The chunk's text.")
+    dense_rank: int | None = Field(description="Rank in vector search; null if absent.")
+    sparse_rank: int | None = Field(description="Rank in BM25; null if absent.")
+    rrf_score: float = Field(description="The fused score.")
+    rerank_rank: int | None = Field(description="Rank after re-ranking; null if not re-ranked.")
+    rerank_score: float | None = Field(description="The re-ranker's score.")
+    evidence: bool = Field(description="True when the text matches the evidence pattern.")
+
+
+class CompareSide(BaseModel):
+    index_id: int = Field(description="The index's ID.")
+    name: str = Field(description="The index's name.")
+    latency_ms: int = Field(description="How long the search took.")
+    best_similarity: float | None = Field(
+        description="The best dense similarity among the candidates; what the relevance gate "
+        "checks."
+    )
+    evidence_rank: int | None = Field(
+        description="The first passage matching the evidence pattern; null if none does."
+    )
+    passages: list[ComparePassage] = Field(description="The passages, best first.")
+
+
+class CompareResponse(BaseModel):
+    a: CompareSide = Field(description="The first index's ranking.")
+    b: CompareSide = Field(description="The second index's ranking.")
