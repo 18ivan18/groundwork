@@ -178,6 +178,16 @@ class ChunkStore(Protocol):
         `publish` publishes them."""
         ...
 
+    async def add_chunks(
+        self, doc_id: str, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]]
+    ) -> Document | None:
+        """Store this index's chunks of a document that is stored already, upload or corpus
+        document, with its tags as they are now: an index build fills a new index this way. The
+        chunks of this index are replaced; the document and other indexes are left alone. The
+        same transaction records that the index has writes to publish. None, and nothing stored,
+        if the document is gone."""
+        ...
+
     async def add_corpus_document(
         self,
         meta: DocumentMeta,

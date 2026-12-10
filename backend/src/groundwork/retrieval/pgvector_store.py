@@ -27,7 +27,6 @@ from groundwork.domain.models import (
     DocumentQuery,
     LibraryFacets,
     SearchFilters,
-    chunk_header,
     make_chunk_id,
     normalized_format,
     parse_chunk_id,
@@ -55,7 +54,11 @@ _DOCUMENT_COLUMNS = (
 )
 # Rows start with the document's columns; what a query adds follows.
 _D = 11
-_CHUNK_COLUMNS = "c.ordinal, c.text, c.section_path, c.page, c.char_start, c.char_end"
+_CHUNK_COLUMNS = (
+    "c.ordinal, c.text, c.section_path, c.page, c.char_start, c.char_end, c.context, "
+    "c.token_count, c.cut_distance"
+)
+_C = 9
 
 
 def _document(row: Sequence[Any]) -> Document:
@@ -90,7 +93,17 @@ def _document(row: Sequence[Any]) -> Document:
 def _passage(row: Sequence[Any]) -> tuple[Chunk, Document]:
     """A row of _DOCUMENT_COLUMNS followed by _CHUNK_COLUMNS."""
     document = _document(row[:_D])
-    ordinal, text, section_path, page, char_start, char_end = row[_D : _D + 6]
+    (
+        ordinal,
+        text,
+        section_path,
+        page,
+        char_start,
+        char_end,
+        context,
+        token_count,
+        cut_distance,
+    ) = row[_D : _D + _C]
     chunk = Chunk(
         chunk_id=make_chunk_id(document.doc_id, ordinal),
         doc_id=document.doc_id,
@@ -99,6 +112,9 @@ def _passage(row: Sequence[Any]) -> tuple[Chunk, Document]:
         page=page,
         char_start=char_start,
         char_end=char_end,
+        cut_distance=cut_distance,
+        context=context,
+        token_count=token_count,
     )
     return chunk, document
 
@@ -182,6 +198,18 @@ def _filter_sql(
         clauses.append("c.document_id IN (SELECT id FROM documents WHERE metadata @> %s)")
         params.append(Jsonb(dict(filters.metadata)))
     return "".join(f" AND {clause}" for clause in clauses), params
+
+
+async def stored_documents(pool: Pool) -> list[tuple[Document, str | None, str]]:
+    """Every stored document, uploads and corpus documents, by id: each with its manifest key
+    (None for an upload) and the hash of the bytes it was stored from."""
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            f"SELECT {_DOCUMENT_COLUMNS}, d.manifest_key, d.content_hash FROM documents d "
+            f"ORDER BY d.id"
+        )
+        rows = await cursor.fetchall()
+    return [(_document(row[:_D]), row[_D], row[_D + 1]) for row in rows]
 
 
 class PgVectorStore:
@@ -293,6 +321,23 @@ class PgVectorStore:
             await self._mark_unpublished(connection, changed)
         return document
 
+    async def add_chunks(
+        self, doc_id: str, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]]
+    ) -> Document | None:
+        # The document is locked as `add` locks it; its collection exists already.
+        async with self._pool.connection() as connection, connection.transaction():
+            cursor = await connection.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents d WHERE d.id = %s FOR UPDATE",
+                (int(doc_id),),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            document = _document(row)
+            await self._store_chunks(connection, document, chunks, embeddings)
+            await self._mark_unpublished(connection, {self._id})
+        return document
+
     @staticmethod
     async def _ensure_collection(connection: AsyncConnection[TupleRow], meta: DocumentMeta) -> None:
         await connection.execute(
@@ -307,7 +352,8 @@ class PgVectorStore:
         chunks: Sequence[Chunk],
         embeddings: Sequence[Sequence[float]],
     ) -> None:
-        """Make this index hold exactly these chunks of the document."""
+        """Make this index hold exactly these chunks of the document, each with the context,
+        token count and cut distance it carries."""
         if len(chunks) != len(embeddings):
             raise ValueError("Every chunk needs one embedding")
         rows = [
@@ -316,7 +362,7 @@ class PgVectorStore:
                 int(document.doc_id),
                 ordinal,
                 chunk.text,
-                chunk_header(chunk, document),
+                chunk.context,
                 list(chunk.section_path),
                 chunk.page,
                 chunk.char_start,
@@ -325,6 +371,8 @@ class PgVectorStore:
                 document.collection_id,
                 document.doc_date,
                 np.asarray(embedding, dtype=np.float32),
+                chunk.token_count,
+                chunk.cut_distance,
             )
             for ordinal, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
         ]
@@ -332,15 +380,16 @@ class PgVectorStore:
             await cursor.executemany(
                 "INSERT INTO chunks (index_id, document_id, ordinal, text, context, "
                 "section_path, page, char_start, char_end, access_groups, collection_id, "
-                "doc_date, embedding) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "doc_date, embedding, token_count, cut_distance) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (index_id, document_id, ordinal) DO UPDATE SET "
                 "text = EXCLUDED.text, context = EXCLUDED.context, "
                 "section_path = EXCLUDED.section_path, page = EXCLUDED.page, "
                 "char_start = EXCLUDED.char_start, char_end = EXCLUDED.char_end, "
                 "access_groups = EXCLUDED.access_groups, "
                 "collection_id = EXCLUDED.collection_id, doc_date = EXCLUDED.doc_date, "
-                "embedding = EXCLUDED.embedding",
+                "embedding = EXCLUDED.embedding, token_count = EXCLUDED.token_count, "
+                "cut_distance = EXCLUDED.cut_distance",
                 rows,
             )
         # A document chunked again into fewer chunks leaves none of the old ones behind.
@@ -514,7 +563,7 @@ class PgVectorStore:
         hits = []
         for row in rows:
             chunk, document = _passage(row)
-            hits.append(DenseHit(chunk, document, similarity=1.0 - float(row[_D + 6])))
+            hits.append(DenseHit(chunk, document, similarity=1.0 - float(row[_D + _C])))
         return hits
 
     async def get(

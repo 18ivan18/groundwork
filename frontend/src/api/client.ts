@@ -11,6 +11,7 @@ import {
   BulkDeleteResponseSchema,
   ClientConfigSchema,
   CollectionListSchema,
+  CompareResponseSchema,
   ConversationListSchema,
   ConversationSchema,
   DocumentDetailSchema,
@@ -20,6 +21,10 @@ import {
   HealthSchema,
   JobListSchema,
   JobSchema,
+  LabChunksResponseSchema,
+  LabDocumentListSchema,
+  LabIndexListSchema,
+  LabIndexSchema,
   LibraryDocumentSchema,
   LibraryFacetsSchema,
   MessageListSchema,
@@ -37,7 +42,13 @@ import type {
   BulkDeleteResponse,
   ClientConfig,
   Collection,
+  CompareRequest,
+  CompareResponse,
   Conversation,
+  LabChunksResponse,
+  LabDocument,
+  LabIndex,
+  NewIndexRequest,
   Message,
   StreamEvent,
   DocumentDetail,
@@ -301,6 +312,48 @@ export function retryJob(jobId: string): Promise<Job> {
 /** Cancel a queued or running job. 409 when it has already finished. */
 export function cancelJob(jobId: string): Promise<Job> {
   return request(`/jobs/${id(jobId)}/cancel`, JobSchema, { method: "POST" });
+}
+
+// --- Chunking lab (admin only; anyone else gets 404) -----------------------------------------
+
+export function listLabIndexes(): Promise<LabIndex[]> {
+  return request("/lab/indexes", LabIndexListSchema);
+}
+
+/** Queue a build_index job. 409 if the name is taken by another spec, 422 on bad params. */
+export function createLabIndex(body: NewIndexRequest): Promise<LabIndex> {
+  return request("/lab/indexes", LabIndexSchema, jsonBody("POST", body));
+}
+
+/** Make the index the one searches use. 409 unless it is ready and uses the configured embedder. */
+export function activateLabIndex(indexId: number): Promise<LabIndex> {
+  return request(`/lab/indexes/${indexId}/activate`, LabIndexSchema, { method: "POST" });
+}
+
+/** 409 for the active index. */
+export async function retireLabIndex(indexId: number): Promise<void> {
+  await send(`/lab/indexes/${indexId}/retire`, { method: "POST" });
+}
+
+/** Only retired or failed indexes; drops their chunks. */
+export async function deleteLabIndex(indexId: number): Promise<void> {
+  await send(`/lab/indexes/${indexId}`, { method: "DELETE" });
+}
+
+/** Every document, for the chunk viewer's picker. */
+export function listLabDocuments(params: { q?: string; collection?: string } = {}): Promise<LabDocument[]> {
+  return request(`/lab/documents${queryString(params)}`, LabDocumentListSchema);
+}
+
+/** One document's chunks in each of the indexes, in the order given. */
+export function getLabChunks(documentId: string, indexIds: number[]): Promise<LabChunksResponse> {
+  const path = `/lab/chunks${queryString({ document_id: documentId, index: indexIds })}`;
+  return request(path, LabChunksResponseSchema);
+}
+
+/** One question against two indexes, searched with `as_user`'s access. */
+export function compareIndexes(body: CompareRequest): Promise<CompareResponse> {
+  return request("/lab/compare", CompareResponseSchema, jsonBody("POST", body));
 }
 
 // --- Chat ------------------------------------------------------------------------------------

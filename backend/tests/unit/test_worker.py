@@ -2,14 +2,15 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import empty_database
+from conftest import empty_database, window_pipelines
 
+from groundwork.container import ActiveStore
 from groundwork.domain.models import UNRESTRICTED, Chunk, DocumentMeta, content_hash
 from groundwork.ingestion.jobs import INGEST_DOCUMENT, STALE_ERROR, JobQueue, MemoryJobQueue
 from groundwork.ingestion.pg_jobs import PgJobQueue
@@ -21,7 +22,7 @@ from groundwork.ingestion.worker import (
     ingest_payload,
 )
 from groundwork.retrieval.embedder import Embedder, FakeEmbedder
-from groundwork.retrieval.indexes import IndexSpec, ensure_index
+from groundwork.retrieval.indexes import IndexSpec, activate, ensure_index
 from groundwork.retrieval.memory_store import MemoryStore, memory_index
 from groundwork.retrieval.pgvector_store import PgVectorStore
 from groundwork.retrieval.store import ChunkStore
@@ -51,10 +52,8 @@ class Setup:
         return IngestWorker(
             self.queue,
             self.store,
-            embedder or FakeEmbedder(),
             data_dir=self.data_dir,
-            chunk_tokens=40,
-            chunk_overlap=5,
+            pipelines=window_pipelines(embedder),
             backoff=lambda _: 0,
             **options,  # type: ignore[arg-type]
         )
@@ -251,3 +250,29 @@ async def test_run_stops_when_asked(setup: Setup) -> None:
     await asyncio.wait_for(running, 5)
 
     assert (await setup.store.publication()).generation == 1
+
+
+@pytest.mark.db
+async def test_each_job_goes_to_the_index_active_when_it_starts(
+    database_url: str, tmp_path: Path
+) -> None:
+    dimension = FakeEmbedder().dimension
+    async with empty_database(database_url) as pool:
+        async with pool.connection() as connection:
+            await connection.execute("TRUNCATE jobs")
+        spec = IndexSpec(name="first", chunker="window", embedder_model="fake", dimension=dimension)
+        first = PgVectorStore(pool, await ensure_index(pool, spec))
+        second = PgVectorStore(pool, await ensure_index(pool, replace(spec, name="second")))
+        await activate(pool, first.index.id)
+        setup = Setup(first, PgJobQueue(pool), tmp_path)
+        worker = setup.worker(follow=ActiveStore(pool, "fake"))
+
+        await setup.enqueue(f"{TEXT} One.", "one.txt")
+        await worker.drain()
+        await activate(pool, second.index.id)
+        await setup.enqueue(f"{TEXT} Two.", "two.txt")
+        await worker.drain()
+
+        assert [d.title for d, _ in await first.documents(access=UNRESTRICTED)] == ["one.txt"]
+        assert [d.title for d, _ in await second.documents(access=UNRESTRICTED)] == ["two.txt"]
+        assert (await second.publication()).generation == 1

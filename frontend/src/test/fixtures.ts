@@ -5,6 +5,7 @@ import type {
   Message,
   DocumentDetail,
   Job,
+  LabIndex,
   LibraryDocument,
   Passage,
   Source,
@@ -163,6 +164,37 @@ export function makeMessage(overrides: Partial<Message> = {}): Message {
     sources: null,
     refusal: null,
     created_at: "2026-03-02T09:30:00Z",
+    ...overrides,
+  };
+}
+
+// Lab fixtures: illustrative numbers, not measured results.
+
+export function makeLabIndex(overrides: Partial<LabIndex> = {}): LabIndex {
+  return {
+    id: 1,
+    name: "window-400-header",
+    chunker: "window",
+    chunker_params: { chunk_tokens: 400, chunk_overlap: 60 },
+    contextualizer: "header",
+    contextualizer_params: {},
+    embedder_model: "BAAI/bge-small-en-v1.5",
+    dimension: 384,
+    status: "ready",
+    is_active: false,
+    generation: 1,
+    chunks: 9870,
+    documents: 120,
+    created_at: "2026-11-02T09:30:00Z",
+    error: null,
+    build: {
+      seconds: 370,
+      llm_cost_usd: null,
+      llm_input_tokens: null,
+      llm_output_tokens: null,
+      sentences_embedded: null,
+    },
+    job_id: null,
     ...overrides,
   };
 }

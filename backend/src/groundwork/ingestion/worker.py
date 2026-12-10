@@ -1,12 +1,15 @@
-"""The ingestion worker: claims `ingest_document` jobs from the queue and indexes their files.
+"""The ingestion worker: claims jobs from the queue. An `ingest_document` job indexes an upload;
+a `build_index` job fills a lab index with every stored document (ingestion/index_build.py).
 
 Runs as its own service (`python -m groundwork.ingestion.worker`), so an upload keeps going while
-the API restarts, and any number of workers can share the queue. A job names a file under
-DATA_DIR and the metadata to store it with; the API enqueues one per upload. The corpora are not
-queued: scripts/ingest.py syncs them (ingestion/sync.py).
+the API restarts, and any number of workers can share the queue. An ingest job names a file under
+DATA_DIR and the metadata to store it with; the API enqueues one per upload. It is chunked,
+contextualized and embedded the way the active index is built (its `IndexPipeline`). The corpora
+are not queued: scripts/ingest.py syncs them (ingestion/sync.py).
 
 While a job runs, a heartbeat records its progress every few seconds. The heartbeat is also how a
-cancel arrives: the embedding loop checks for it between batches and stops. Storing is
+cancel arrives: the embedding loop checks for it between batches and stops, and a build between
+documents. Storing is
 idempotent (the store upserts a document and its chunks), so two workers that index the same
 file, or a worker that was taken for dead but was only slow, store it once.
 
@@ -26,13 +29,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from groundwork.domain.models import DocumentMeta
+from groundwork.ingestion.contextualizers import ContextBudgetError
+from groundwork.ingestion.index_build import BuildCancelled, BuildFailed, IndexBuilder
 from groundwork.ingestion.jobs import INGEST_DOCUMENT, Job, JobQueue, JobStatus
 from groundwork.ingestion.loaders import NoTextError, loader_for
-from groundwork.ingestion.pipeline import prepare_document
-from groundwork.retrieval.embedder import Embedder
+from groundwork.ingestion.pipeline import IndexPipeline, PipelineError
+from groundwork.retrieval.indexes import BUILD_INDEX, IndexSpec
 from groundwork.retrieval.store import ChunkStore
 
 logger = logging.getLogger(__name__)
@@ -40,10 +45,14 @@ logger = logging.getLogger(__name__)
 # Embedding is the slow step, so its batches drive the progress bar from 20 to 90.
 _EMBEDDING_START = 20
 _EMBEDDING_END = 90
+# A build's documents drive it from 10 to 95.
+_BUILD_START = 10
+_BUILD_END = 95
 
 FAILED_ERROR = "Indexing failed. Please try again."
 TOO_SHORT_ERROR = "This file has too little text to index."
 MISSING_FILE_ERROR = "The uploaded file is no longer stored."
+NO_BUILDS_ERROR = "This worker does not build indexes."
 
 
 def ingest_payload(path: str, digest: str, meta: DocumentMeta) -> dict[str, Any]:
@@ -68,6 +77,12 @@ class IngestRequest:
         fields["doc_date"] = date.fromisoformat(fields["doc_date"]) if fields["doc_date"] else None
         fields["access_groups"] = tuple(fields["access_groups"])
         return cls(payload["path"], payload["digest"], DocumentMeta(**fields))
+
+
+class StoreSource(Protocol):
+    async def current(self) -> ChunkStore:
+        """The store of the index to write to now."""
+        ...
 
 
 class Cancelled(Exception):
@@ -95,23 +110,26 @@ class IngestWorker:
         self,
         queue: JobQueue,
         store: ChunkStore,
-        embedder: Embedder,
         *,
         data_dir: Path,
-        chunk_tokens: int,
-        chunk_overlap: int,
+        pipelines: Callable[[IndexSpec], IndexPipeline],
+        builder: IndexBuilder | None = None,
         worker_id: str | None = None,
         heartbeat_seconds: float = 5.0,
         stale_after: float = 60.0,
         poll_seconds: float = 1.0,
         backoff: Callable[[int], float] = retry_delay,
+        follow: StoreSource | None = None,
     ) -> None:
+        """`follow` names the index to write each job to when the job starts (the active one,
+        in the service); without it every job goes to `store`. `pipelines` gives an index's
+        chunker, contextualizer and embedder; `builder` runs `build_index` jobs."""
         self._queue = queue
+        self._follow = follow
         self._store = store
-        self._embedder = embedder
         self._data_dir = data_dir
-        self._chunk_tokens = chunk_tokens
-        self._chunk_overlap = chunk_overlap
+        self._pipelines = pipelines
+        self._builder = builder
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
         self._heartbeat_seconds = heartbeat_seconds
         self._stale_after = stale_after
@@ -133,27 +151,42 @@ class IngestWorker:
             pass
 
     async def run_once(self) -> bool:
-        """Take back stale jobs, then run one job. False when there was none to run."""
+        """Take back stale jobs, fail the indexes whose build stopped, then run one job. False
+        when there was none to run."""
         await self._queue.reap_stale(self._stale_after)
+        await self._fail_stopped_builds()
         job = await self._queue.claim(self.worker_id)
         if job is None:
             return False
+        if self._follow is not None:
+            self._store = await self._follow.current()
         await self._run(job)
+        if job.kind == BUILD_INDEX:
+            # One that failed before the builder ran leaves its index building.
+            await self._fail_stopped_builds()
         return True
+
+    async def _fail_stopped_builds(self) -> None:
+        if self._builder is not None:
+            await self._builder.fail_stopped()
 
     async def _run(self, job: Job) -> None:
         state = _Progress()
         beating = asyncio.create_task(self._beat(job.job_id, state))
+        doc_id: str | None
         try:
-            if job.kind != INGEST_DOCUMENT:
+            if job.kind == INGEST_DOCUMENT:
+                doc_id, chunks = await self._ingest(
+                    job.job_id, IngestRequest.from_payload(job.payload), state
+                )
+            elif job.kind == BUILD_INDEX:
+                doc_id, chunks = None, await self._build(job, state)
+            else:
                 raise PermanentFailure(f"Unknown job kind {job.kind}.")
-            doc_id, chunks = await self._ingest(
-                job.job_id, IngestRequest.from_payload(job.payload), state
-            )
-        except Cancelled:
+        except (Cancelled, BuildCancelled):
             await self._queue.mark_cancelled(job.job_id, self.worker_id)
             logger.info("Job %s cancelled", job.job_id)
-        except PermanentFailure as error:
+        except (PermanentFailure, BuildFailed) as error:
             await self._queue.fail(job.job_id, self.worker_id, str(error), retry_in=None)
         except Exception:
             # The exception stays in the log: job errors are shown to users.
@@ -182,6 +215,24 @@ class IngestWorker:
         if not await self._queue.heartbeat(job_id, self.worker_id, state.status, state.progress):
             raise Cancelled
 
+    async def _build(self, job: Job, state: _Progress) -> int:
+        """Fill the job's index; the number of chunks stored."""
+        if self._builder is None:
+            raise PermanentFailure(NO_BUILDS_ERROR)
+
+        async def report(done: int, total: int) -> None:
+            state.status = "embedding"
+            share = done / total if total else 1.0
+            state.progress = _BUILD_START + round((_BUILD_END - _BUILD_START) * share)
+            # Asked at every document, so a cancel stops the build at the next one.
+            if not await self._queue.heartbeat(
+                job.job_id, self.worker_id, state.status, state.progress
+            ):
+                raise BuildCancelled
+
+        stats = await self._builder.build(int(job.payload["index_id"]), report)
+        return stats.chunks
+
     async def _ingest(
         self, job_id: str, request: IngestRequest, state: _Progress
     ) -> tuple[str, int]:
@@ -205,16 +256,14 @@ class IngestWorker:
             state.status = "embedding"
             state.progress = _EMBEDDING_START + round((_EMBEDDING_END - _EMBEDDING_START) * share)
 
-        prepared = await asyncio.to_thread(
-            prepare_document,
-            loaded,
-            meta,
-            digest,
-            self._embedder,
-            chunk_tokens=self._chunk_tokens,
-            chunk_overlap=self._chunk_overlap,
-            on_progress=report,
-        )
+        try:
+            pipeline = self._pipelines(self._store.index.spec)
+        except PipelineError as error:
+            raise PermanentFailure(str(error)) from error
+        try:
+            prepared = await pipeline.prepare(loaded, meta, digest, on_progress=report)
+        except ContextBudgetError as error:
+            raise PermanentFailure(str(error)) from error
         if not prepared.chunks:
             raise PermanentFailure(TOO_SHORT_ERROR)
         # Asked now, not at the next heartbeat: a cancelled job must store nothing.
@@ -234,8 +283,9 @@ class IngestWorker:
 async def main() -> None:
     # Imported here: the container imports the upload service, which imports this module.
     from groundwork.config import Settings
-    from groundwork.container import app_index, build_embedder, chunking
+    from groundwork.container import ActiveStore, Pipelines, app_index, build_embedder
     from groundwork.db.pool import open_pool
+    from groundwork.ingestion.index_build import PgBuildCatalog
     from groundwork.ingestion.pg_jobs import PgJobQueue
     from groundwork.retrieval.pgvector_store import PgVectorStore
 
@@ -249,14 +299,16 @@ async def main() -> None:
         loop.add_signal_handler(signum, stop.set)
     try:
         store = PgVectorStore(pool, await app_index(pool, settings, embedder.dimension))
-        chunk_tokens, chunk_overlap = chunking(store.index, settings)
+        pipelines = Pipelines(settings, embedder, pool)
         worker = IngestWorker(
             PgJobQueue(pool),
             store,
-            embedder,
             data_dir=settings.data_dir,
-            chunk_tokens=chunk_tokens,
-            chunk_overlap=chunk_overlap,
+            pipelines=pipelines,
+            builder=IndexBuilder(
+                PgBuildCatalog(pool, settings.data_dir), pipelines, settings.embedding_model
+            ),
+            follow=ActiveStore(pool, settings.embedding_model, store),
         )
         await worker.run(stop)
     finally:

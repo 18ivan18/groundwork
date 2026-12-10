@@ -1,15 +1,22 @@
 import math
 import sys
+import types
 from collections.abc import Sequence
 
+import fastembed
 import pytest
 from pydantic import ValidationError
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from tokenizers.processors import TemplateProcessing
 
 from groundwork.config import Settings
 from groundwork.container import query_embedder
 from groundwork.retrieval.embedder import (
     CachingEmbedder,
     FakeEmbedder,
+    FastEmbedEmbedder,
     QueryEmbeddingCache,
     SentenceTransformerEmbedder,
 )
@@ -143,3 +150,44 @@ def test_the_apps_query_embedder_caches_up_to_the_configured_size() -> None:
 def test_the_cache_size_setting_must_be_positive() -> None:
     with pytest.raises(ValidationError):
         Settings(query_embedding_cache_size=0)
+
+
+def test_the_fake_embedder_reads_512_tokens_and_the_cache_passes_its_limit_through() -> None:
+    inner = FakeEmbedder(dimension=8)
+
+    assert inner.max_input_tokens == 512
+    caching = CachingEmbedder(inner, "model-a", QueryEmbeddingCache(max_size=2))
+    assert caching.max_input_tokens == 512
+
+
+def _truncating_tokenizer(max_length: int) -> Tokenizer:
+    """A word-level tokenizer that adds [CLS] and [SEP] and truncates, as a BERT one does."""
+    vocab = {"[UNK]": 0, "[CLS]": 1, "[SEP]": 2, "word": 3}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.post_processor = TemplateProcessing(
+        single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 1), ("[SEP]", 2)]
+    )
+    tokenizer.enable_truncation(max_length=max_length)
+    return tokenizer
+
+
+def test_fastembed_reads_its_limit_from_the_model_tokenizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tokenizer = _truncating_tokenizer(max_length=16)
+
+    class FakeTextEmbedding:
+        embedding_size = 4
+
+        def __init__(self, model_name: str) -> None:
+            self.model = types.SimpleNamespace(tokenizer=tokenizer)
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", FakeTextEmbedding)
+
+    embedder = FastEmbedEmbedder("any-model")
+
+    # 16 tokens, two of them [CLS] and [SEP]: `count` leaves those out, so the limit does too.
+    assert embedder.max_input_tokens == 14
+    # Counting still sees past the limit, so an oversized chunk is caught.
+    assert embedder.count(" ".join(["word"] * 40)) == 40

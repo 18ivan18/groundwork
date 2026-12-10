@@ -1,7 +1,7 @@
 """Shared fixtures."""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import psycopg
@@ -12,6 +12,29 @@ from groundwork.config import Settings
 from groundwork.db import databases
 from groundwork.db.pool import Pool, open_pool
 from groundwork.ingestion.corpora_bundle import LOCAL_CORPORA_ENV
+from groundwork.ingestion.pipeline import IndexPipeline, index_pipeline
+from groundwork.retrieval.embedder import Embedder, FakeEmbedder
+from groundwork.retrieval.indexes import IndexSpec
+
+
+def window_pipelines(
+    embedder: Embedder | None = None, chunk_tokens: int = 40, chunk_overlap: int = 5
+) -> Callable[[IndexSpec], IndexPipeline]:
+    """Each index's pipeline, with this window for the test indexes that name none."""
+    defaults = {"chunk_tokens": chunk_tokens, "chunk_overlap": chunk_overlap}
+
+    def pipeline(spec: IndexSpec) -> IndexPipeline:
+        return index_pipeline(spec, embedder or FakeEmbedder(), window_defaults=defaults)
+
+    return pipeline
+
+
+def window_pipeline(
+    embedder: Embedder | None = None, chunk_tokens: int = 100, chunk_overlap: int = 10
+) -> IndexPipeline:
+    """The window-and-header pipeline of a test index."""
+    spec = IndexSpec(name="test", chunker="window", embedder_model="fake", dimension=64)
+    return window_pipelines(embedder, chunk_tokens, chunk_overlap)(spec)
 
 
 @pytest.fixture(autouse=True)
@@ -68,8 +91,10 @@ async def pool(database_url: str) -> AsyncIterator[Pool]:
 @pytest.fixture
 async def hnsw_pool(database_url: str, pool: Pool) -> AsyncIterator[Pool]:
     """One connection that has to use the HNSW index. The test tables are tiny, so the planner
-    would rightly sort every chunk by distance; taking the sort away leaves the graph."""
-    options = "-c enable_seqscan=off -c enable_sort=off"
+    would rightly sort every chunk by distance; taking the sort away leaves the graph. Iterative
+    scans off too: pgvector 1.0 turns them on by default (strict_order), which would hide the
+    graph's cut-off at ef_search that these tests measure."""
+    options = "-c enable_seqscan=off -c enable_sort=off -c hnsw.iterative_scan=off"
     opened = await open_pool(make_conninfo(database_url, options=options), max_size=1)
     try:
         yield opened

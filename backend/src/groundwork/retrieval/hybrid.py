@@ -141,7 +141,7 @@ class HybridRetriever:
         assert self._reranker is not None
         head, tail = passages[: self._rerank_candidates], passages[self._rerank_candidates :]
         # The indexed text carries the filing's title and section, which a bare chunk lacks.
-        scores = self._reranker.score(query, [indexed_text(p.chunk, p.document) for p in head])
+        scores = self._reranker.score(query, [indexed_text(p.chunk) for p in head])
         # sorted() is stable, so ties keep their RRF order.
         order = sorted(range(len(head)), key=lambda i: -scores[i])
         reranked = [
