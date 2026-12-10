@@ -9,7 +9,7 @@ import {
   retireLabIndex,
 } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import type { LabIndex, NewIndexRequest } from "@/api/types";
+import type { ChunkerName, ContextualizerName, LabIndex, NewIndexRequest } from "@/api/types";
 import { useToast } from "@/components/toast/ToastProvider";
 
 import { POLL_MS } from "./indexes";
@@ -23,7 +23,7 @@ export function useLabIndexes() {
   });
 }
 
-/** Activate, retire, delete and create, each with a toast; each refreshes the lab. */
+/** Activate, retire, delete, create and rebuild, each with a toast; each refreshes the lab. */
 export function useIndexActions() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -57,5 +57,20 @@ export function useIndexActions() {
     onSettled: refresh,
   });
 
-  return { activate, retire, remove, create };
+  // The same spec again: the server queues a new build of a failed index. The listed index
+  // names its chunker and contextualizer as the server stored them; the server checks them.
+  const rebuild = useMutation({
+    mutationFn: (index: LabIndex) =>
+      createLabIndex({
+        chunker: index.chunker as ChunkerName,
+        chunker_params: index.chunker_params,
+        contextualizer: index.contextualizer as ContextualizerName,
+        contextualizer_params: index.contextualizer_params,
+        name: index.name,
+      }),
+    onSuccess: (index) => toast({ title: "Rebuilding index", description: index.name }),
+    onSettled: refresh,
+  });
+
+  return { activate, retire, remove, create, rebuild };
 }

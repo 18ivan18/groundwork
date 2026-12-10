@@ -82,6 +82,9 @@ class MemoryCatalog:
     async def fail(self, index_id: int, error: str) -> None:
         self.failed[index_id] = error
 
+    async def fail_stopped(self) -> list[int]:
+        return []
+
 
 def build_worker(
     catalog: BuildCatalog,
@@ -345,3 +348,58 @@ async def test_a_header_and_llm_rebuild_on_postgres_reads_every_context_from_the
     assert job.status == "indexed" and again.calls == []
     assert rebuilt.build_stats["context"]["llm_calls"] == 0
     assert rebuilt.build_stats["context"]["cache_hits"] == job.chunks
+
+
+def pg_worker(pool: Pool, data_dir: Path, queue: JobQueue, stale_after: float = 0) -> IngestWorker:
+    pipelines = window_pipelines()
+    return IngestWorker(
+        queue,
+        MemoryStore(memory_index(DIMENSION)),
+        data_dir=data_dir,
+        pipelines=pipelines,
+        builder=IndexBuilder(PgBuildCatalog(pool, data_dir), pipelines, "fake"),
+        stale_after=stale_after,
+    )
+
+
+@pytest.mark.db
+async def test_a_build_whose_worker_died_fails_its_index(pool: Pool, tmp_path: Path) -> None:
+    index = await ensure_index(pool, LAB)
+    queue = PgJobQueue(pool)
+    job = await queue.enqueue(BUILD_INDEX, {"index_id": index.id}, owner_id="admin", max_attempts=1)
+    assert await queue.claim("a-worker-that-died") is not None
+
+    # Another worker takes the job back from the dead one; with no attempts left, it is dead.
+    assert not await pg_worker(pool, tmp_path, queue).run_once()
+
+    reaped = await queue.get(job.job_id)
+    failed = await get_index_by_id(pool, index.id)
+    assert reaped is not None and reaped.status == "dead"
+    assert failed is not None
+    assert (failed.status, failed.error) == ("failed", "The build stopped: its worker died.")
+
+
+@pytest.mark.db
+async def test_a_build_cancelled_before_it_ran_fails_its_index(pool: Pool, tmp_path: Path) -> None:
+    index = await ensure_index(pool, LAB)
+    queue = PgJobQueue(pool)
+    job = await queue.enqueue(BUILD_INDEX, {"index_id": index.id}, owner_id="admin", max_attempts=1)
+    await queue.cancel(job.job_id)
+
+    assert not await pg_worker(pool, tmp_path, queue).run_once()
+
+    failed = await get_index_by_id(pool, index.id)
+    assert failed is not None
+    assert (failed.status, failed.error) == ("failed", "The build was cancelled.")
+
+
+@pytest.mark.db
+async def test_a_build_still_running_leaves_its_index_building(pool: Pool, tmp_path: Path) -> None:
+    index = await ensure_index(pool, LAB)
+    queue = PgJobQueue(pool)
+    await queue.enqueue(BUILD_INDEX, {"index_id": index.id}, owner_id="admin", max_attempts=1)
+    assert await queue.claim("a-live-worker") is not None
+    assert not await pg_worker(pool, tmp_path, queue, stale_after=3600).run_once()
+
+    building = await get_index_by_id(pool, index.id)
+    assert building is not None and (building.status, building.error) == ("building", None)

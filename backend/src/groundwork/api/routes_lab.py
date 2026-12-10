@@ -16,6 +16,8 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi import Path as PathParam
+from psycopg import AsyncConnection
+from psycopg.rows import TupleRow
 from pydantic import ValidationError
 
 from groundwork.api.deps import AdminUser, ContainerDep, LabDep
@@ -41,6 +43,7 @@ from groundwork.api.schemas import (
 )
 from groundwork.container import bm25_root
 from groundwork.domain.models import SearchFilters
+from groundwork.ingestion.pg_jobs import insert_job
 from groundwork.lab import LabRetrievers, chunk_stats, find_documents, get_document, index_chunks
 from groundwork.retrieval.indexes import (
     BUILD_INDEX,
@@ -56,7 +59,7 @@ from groundwork.retrieval.indexes import (
     latest_build_jobs,
     list_indexes,
     model_slug,
-    restart_build,
+    queue_build,
     retire_index,
 )
 
@@ -195,16 +198,15 @@ def _checked(request: CreateIndexRequest) -> CreateIndexRequest:
     description=(
         "Creates the index, embedded with the configured model, and queues a `build_index` job "
         "that fills it; follow it with the job's `job_id`. The same spec again returns the same "
-        "index, and queues its build again only if it failed."
+        "index, and queues its build again only if it failed or its last build job stopped "
+        "(its worker died, it failed or it was cancelled)."
     ),
     responses={
         409: {"model": ErrorResponse, "description": "The name is taken by another spec."},
         422: {"model": ErrorResponse, "description": "Unknown or invalid parameters."},
     },
 )
-async def create_index(
-    body: CreateIndexRequest, lab: LabDep, container: ContainerDep, admin: AdminUser
-) -> IndexResponse:
+async def create_index(body: CreateIndexRequest, lab: LabDep, admin: AdminUser) -> IndexResponse:
     body = _checked(body)
     model = lab.settings.embedding_model
     spec = IndexSpec(
@@ -220,12 +222,13 @@ async def create_index(
         index = await ensure_index(lab.pool, spec)
     except IndexMismatchError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
-    queued = (await latest_build_jobs(lab.pool)).get(index.id)
-    if index.status == "failed" or (index.status == "building" and queued is None):
-        await restart_build(lab.pool, index.id)
-        await container.jobs.enqueue(
-            BUILD_INDEX, {"index_id": index.id}, owner_id=admin.user_id, max_attempts=1
+
+    async def enqueue(connection: AsyncConnection[TupleRow]) -> None:
+        await insert_job(
+            connection, BUILD_INDEX, {"index_id": index.id}, owner_id=admin.user_id, max_attempts=1
         )
+
+    await queue_build(lab.pool, index.id, enqueue)
     return await _response(lab, index.id)
 
 

@@ -22,7 +22,7 @@ import { useIndexActions, useLabIndexes } from "./useLabIndexes";
 const SMALL_BUTTON = `${BUTTON} min-h-[30px] px-2.5 text-[13px] disabled:cursor-not-allowed disabled:opacity-60`;
 const DANGER_BUTTON = `${SMALL_BUTTON} border-error-border text-error-fg hover:bg-error-bg`;
 
-type PendingAction = { kind: "activate" | "retire" | "delete"; index: LabIndex };
+type PendingAction = { kind: "activate" | "retire" | "rebuild" | "delete"; index: LabIndex };
 
 function StatusCell({ index }: { index: LabIndex }) {
   if (index.is_active) {
@@ -108,6 +108,16 @@ function Actions({
           View job
         </Link>
       )}
+      {index.status === "failed" && !index.is_active && (
+        <button
+          type="button"
+          className={SMALL_BUTTON}
+          aria-label={`Rebuild ${index.name}`}
+          onClick={() => onAction({ kind: "rebuild", index })}
+        >
+          Rebuild
+        </button>
+      )}
       {(index.status === "retired" || index.status === "failed") && !index.is_active && (
         <button
           type="button"
@@ -190,12 +200,12 @@ interface DialogState {
 function ActionDialog({ state, onClose }: { state: DialogState; onClose: () => void }) {
   const actions = useIndexActions();
   const current = state.action;
-  const mutation =
-    current.kind === "activate"
-      ? actions.activate
-      : current.kind === "retire"
-        ? actions.retire
-        : actions.remove;
+  const mutation = {
+    activate: actions.activate,
+    retire: actions.retire,
+    rebuild: actions.rebuild,
+    delete: actions.remove,
+  }[current.kind];
   const name = current.index.name;
 
   let title: string;
@@ -215,6 +225,13 @@ function ActionDialog({ state, onClose }: { state: DialogState; onClose: () => v
     title = `Retire ${name}?`;
     description = "It can no longer be made active or compared. Its chunks stay until it is deleted.";
     confirmLabel = "Retire";
+  } else if (current.kind === "rebuild") {
+    title = `Rebuild ${name}?`;
+    description =
+      current.index.contextualizer === "llm" || current.index.contextualizer === "header+llm"
+        ? "A new build job re-chunks every document with the same spec. Contexts already written are read from the cache; the rest are new model calls."
+        : "A new build job re-chunks every document with the same spec.";
+    confirmLabel = "Rebuild";
   } else {
     title = `Delete ${name}?`;
     description = `Its ${current.index.chunks.toLocaleString("en-US")} chunks and their vectors are removed. This can't be undone.`;

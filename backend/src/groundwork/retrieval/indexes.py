@@ -8,7 +8,7 @@ active: the one the app searches.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -393,27 +393,96 @@ async def delete_retired_index(pool: Pool, index_id: int) -> None:
         await connection.execute("DELETE FROM indexes WHERE id = %s", (index_id,))
 
 
-async def restart_build(pool: Pool, index_id: int) -> None:
-    """Mark a failed index as building again, for a new build job."""
-    async with pool.connection() as connection:
-        await connection.execute(
-            "UPDATE indexes SET status = 'building', error = NULL "
-            "WHERE id = %s AND status = 'failed'",
-            (index_id,),
-        )
-
-
 BUILD_INDEX = "build_index"
+# The statuses of a build job that may still fill its index.
+_LIVE_JOB = ("queued", "parsing", "embedding")
+# The newest `build_index` job of each index: (index_id, job_id, status, error).
+_LATEST_BUILD_JOBS = (
+    "SELECT DISTINCT ON ((payload->>'index_id')::int) "
+    "(payload->>'index_id')::int AS index_id, id, status, error "
+    "FROM jobs WHERE kind = 'build_index' AND payload ? 'index_id' "
+    "ORDER BY (payload->>'index_id')::int, created_at DESC, id"
+)
 
 
 async def latest_build_jobs(pool: Pool) -> dict[int, str]:
     """The newest `build_index` job of each index that has one, by index id."""
     async with pool.connection() as connection:
-        cursor = await connection.execute(
-            "SELECT DISTINCT ON ((payload->>'index_id')::int) (payload->>'index_id')::int, id "
-            "FROM jobs WHERE kind = %s AND payload ? 'index_id' "
-            "ORDER BY (payload->>'index_id')::int, created_at DESC",
-            (BUILD_INDEX,),
-        )
+        cursor = await connection.execute(_LATEST_BUILD_JOBS)
         rows = await cursor.fetchall()
-    return {int(index_id): str(job_id) for index_id, job_id in rows}
+    return {int(index_id): str(job_id) for index_id, job_id, _, _ in rows}
+
+
+async def latest_build_job(pool: Pool, index_id: int) -> str | None:
+    """The newest `build_index` job of this index, or None."""
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            f"SELECT id FROM ({_LATEST_BUILD_JOBS}) latest WHERE index_id = %s", (index_id,)
+        )
+        row = await cursor.fetchone()
+    return str(row[0]) if row else None
+
+
+async def queue_build(
+    pool: Pool,
+    index_id: int,
+    enqueue: Callable[[AsyncConnection[TupleRow]], Awaitable[object]],
+) -> bool:
+    """Queue a new build of the index if it needs one: it failed, or it is building with no
+    build job that may still fill it (none, or one that died, failed or was cancelled). True if
+    it was queued.
+
+    `enqueue` inserts the job on the connection it is given, in this transaction. The index's
+    row stays locked until the commit, so two requests at once queue one build, and the worker's
+    sweep of stopped builds (`fail_stopped_builds`) waits for the new job."""
+    async with pool.connection() as connection, connection.transaction():
+        cursor = await connection.execute(
+            "SELECT status FROM indexes WHERE id = %s FOR UPDATE", (index_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise LookupError(f"No index {index_id}")
+        cursor = await connection.execute(
+            f"SELECT status FROM ({_LATEST_BUILD_JOBS}) latest WHERE index_id = %s", (index_id,)
+        )
+        job = await cursor.fetchone()
+        live = job is not None and job[0] in _LIVE_JOB
+        if not (row[0] == "failed" or (row[0] == "building" and not live)):
+            return False
+        await connection.execute(
+            "UPDATE indexes SET status = 'building', error = NULL WHERE id = %s", (index_id,)
+        )
+        await enqueue(connection)
+    return True
+
+
+async def fail_stopped_builds(
+    pool: Pool, *, stale_error: str, worker_died: str, cancelled: str
+) -> list[int]:
+    """Mark failed every index still building whose newest build job ended without filling it,
+    so none waits for a build that will never come. The reason is `worker_died` for a job taken
+    back from a worker that stopped responding (its error is `stale_error`), `cancelled` for a
+    cancelled one, and the job's own error, which is safe to show, otherwise. The ids marked.
+
+    An index whose row is locked is skipped: `queue_build` is queuing a new job for it."""
+    async with pool.connection() as connection, connection.transaction():
+        cursor = await connection.execute(
+            "SELECT id FROM indexes WHERE status = 'building' AND NOT is_active "
+            "FOR UPDATE SKIP LOCKED"
+        )
+        building = [int(row[0]) for row in await cursor.fetchall()]
+        if not building:
+            return []
+        # A statement of its own, so it sees any job committed before the rows were locked.
+        cursor = await connection.execute(
+            f"UPDATE indexes SET status = 'failed', error = CASE "
+            f"WHEN latest.status = 'cancelled' THEN %s "
+            f"WHEN latest.status = 'dead' AND latest.error = %s THEN %s "
+            f"ELSE coalesce(latest.error, 'The build failed.') END "
+            f"FROM ({_LATEST_BUILD_JOBS}) latest "
+            f"WHERE indexes.id = latest.index_id AND indexes.id = ANY(%s) "
+            f"AND NOT (latest.status = ANY(%s)) AND latest.status <> 'indexed' "
+            f"RETURNING indexes.id",
+            (cancelled, stale_error, worker_died, building, list(_LIVE_JOB)),
+        )
+        return [int(row[0]) for row in await cursor.fetchall()]

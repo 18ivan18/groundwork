@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 
@@ -55,6 +56,26 @@ def _job(row: TupleRow) -> Job:
     )
 
 
+async def insert_job(
+    connection: AsyncConnection[TupleRow],
+    kind: str,
+    payload: Mapping[str, Any],
+    *,
+    owner_id: str | None,
+    max_attempts: int = 3,
+) -> Job:
+    """Queue a job on this connection, so it commits with whatever else its transaction
+    writes. `PgJobQueue.enqueue` in a transaction of its own."""
+    cursor = await connection.execute(
+        f"INSERT INTO jobs (id, kind, payload, status, created_by, max_attempts) "
+        f"VALUES (%s, %s, %s, 'queued', %s, %s) RETURNING {_COLUMNS}",
+        (uuid.uuid4(), kind, Jsonb(dict(payload)), owner_id, max_attempts),
+    )
+    row = await cursor.fetchone()
+    assert row is not None
+    return _job(row)
+
+
 class PgJobQueue:
     def __init__(self, pool: Pool) -> None:
         self._pool = pool
@@ -73,13 +94,10 @@ class PgJobQueue:
         owner_id: str | None,
         max_attempts: int = 3,
     ) -> Job:
-        job = await self._one(
-            f"INSERT INTO jobs (id, kind, payload, status, created_by, max_attempts) "
-            f"VALUES (%s, %s, %s, 'queued', %s, %s) RETURNING {_COLUMNS}",
-            (uuid.uuid4(), kind, Jsonb(dict(payload)), owner_id, max_attempts),
-        )
-        assert job is not None
-        return job
+        async with self._pool.connection() as connection:
+            return await insert_job(
+                connection, kind, payload, owner_id=owner_id, max_attempts=max_attempts
+            )
 
     async def record_done(
         self, kind: str, *, owner_id: str | None, doc_id: str, chunks: int

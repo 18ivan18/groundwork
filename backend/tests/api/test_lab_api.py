@@ -1,6 +1,7 @@
 """The chunking lab's API (#80): indexes, the chunk viewer and compare. Admin only: anyone else
 gets exactly what an unknown route gives."""
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from db_stack import DIMENSION, api_worker, stack_settings
+from psycopg.types.json import Jsonb
 
 from groundwork.config import Settings
 from groundwork.db.pool import Pool
@@ -218,6 +220,77 @@ async def test_an_index_gets_a_name_from_its_spec_or_the_one_given(
         derived.json()["id"],
         derived.json()["job_id"],
     )
+
+
+async def build_jobs(pool: Pool, index_id: int) -> list[str]:
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            "SELECT status FROM jobs WHERE kind = 'build_index' "
+            "AND (payload->>'index_id')::int = %s ORDER BY created_at",
+            (index_id,),
+        )
+        return [row[0] for row in await cursor.fetchall()]
+
+
+@pytest.mark.parametrize("stopped", ["dead", "failed", "cancelled"])
+async def test_the_same_spec_restarts_a_build_whose_job_stopped(
+    settings: Settings, pool: Pool, stopped: str
+) -> None:
+    await active_and_other(pool, settings)
+    body = {"chunker": "window", "chunker_params": WINDOW}
+
+    async with api_worker(settings) as client:
+        first = (await client.post("/api/lab/indexes", json=body)).json()
+        # The job stopped and nothing has failed the index yet: it is still building.
+        async with pool.connection() as connection:
+            await connection.execute(
+                "UPDATE jobs SET status = %s WHERE id = %s", (stopped, first["job_id"])
+            )
+        again = await client.post("/api/lab/indexes", json=body)
+
+    assert again.status_code == 202
+    assert (again.json()["id"], again.json()["status"]) == (first["id"], "building")
+    assert again.json()["job_id"] != first["job_id"]
+    assert await build_jobs(pool, first["id"]) == [stopped, "queued"]
+
+
+async def test_the_same_spec_restarts_a_failed_build(settings: Settings, pool: Pool) -> None:
+    await active_and_other(pool, settings)
+    body = {"chunker": "window", "chunker_params": WINDOW}
+
+    async with api_worker(settings) as client:
+        first = (await client.post("/api/lab/indexes", json=body)).json()
+        async with pool.connection() as connection:
+            await connection.execute(
+                "UPDATE jobs SET status = 'dead' WHERE id = %s", (first["job_id"],)
+            )
+        await fail_index(pool, first["id"], "The build stopped: its worker died.")
+        again = (await client.post("/api/lab/indexes", json=body)).json()
+
+    assert (again["status"], again["error"]) == ("building", None)
+    assert await build_jobs(pool, first["id"]) == ["dead", "queued"]
+
+
+async def test_two_creates_at_once_queue_one_rebuild(settings: Settings, pool: Pool) -> None:
+    _, other = await active_and_other(pool, settings)
+    await fail_index(pool, other.id, "The embedder ran out of memory.")
+    body = {"chunker": "window", "chunker_params": {"chunk_tokens": 200, "chunk_overlap": 60}}
+    body |= {"name": other.name}
+    # window-200 was made with 400/60 by active_and_other: give it the spec it is asked for.
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE indexes SET chunker_params = %s WHERE id = %s",
+            (Jsonb(body["chunker_params"]), other.id),
+        )
+
+    async with api_worker(settings) as client:
+        responses = await asyncio.gather(
+            *[client.post("/api/lab/indexes", json=body) for _ in range(4)]
+        )
+
+    assert [r.status_code for r in responses] == [202] * 4, [r.text for r in responses]
+    assert await build_jobs(pool, other.id) == ["queued"]
+    assert len({r.json()["job_id"] for r in responses}) == 1
 
 
 async def test_a_name_taken_by_another_spec_is_a_conflict(settings: Settings, pool: Pool) -> None:

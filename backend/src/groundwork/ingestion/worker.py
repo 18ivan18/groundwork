@@ -151,15 +151,24 @@ class IngestWorker:
             pass
 
     async def run_once(self) -> bool:
-        """Take back stale jobs, then run one job. False when there was none to run."""
+        """Take back stale jobs, fail the indexes whose build stopped, then run one job. False
+        when there was none to run."""
         await self._queue.reap_stale(self._stale_after)
+        await self._fail_stopped_builds()
         job = await self._queue.claim(self.worker_id)
         if job is None:
             return False
         if self._follow is not None:
             self._store = await self._follow.current()
         await self._run(job)
+        if job.kind == BUILD_INDEX:
+            # One that failed before the builder ran leaves its index building.
+            await self._fail_stopped_builds()
         return True
+
+    async def _fail_stopped_builds(self) -> None:
+        if self._builder is not None:
+            await self._builder.fail_stopped()
 
     async def _run(self, job: Job) -> None:
         state = _Progress()

@@ -26,6 +26,7 @@ from groundwork.domain.models import DocumentMeta, content_hash
 from groundwork.ingestion.chunkers import ChunkingCost
 from groundwork.ingestion.contextualizers import ContextBudgetError, ContextCost
 from groundwork.ingestion.corpus import CorpusEntry
+from groundwork.ingestion.jobs import STALE_ERROR
 from groundwork.ingestion.loaders import NoTextError, loader_for
 from groundwork.ingestion.pipeline import IndexPipeline, PipelineError
 from groundwork.ingestion.sync import describe_error
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 BuildProgress = Callable[[int, int], Awaitable[None]]
 
 CANCELLED_ERROR = "The build was cancelled."
+WORKER_DIED_ERROR = "The build stopped: its worker died."
 
 
 class BuildFailed(Exception):
@@ -208,6 +210,12 @@ class BuildCatalog(Protocol):
 
     async def fail(self, index_id: int, error: str) -> None: ...
 
+    async def fail_stopped(self) -> list[int]:
+        """Mark failed every index still building whose build job ended without filling it
+        (its worker died, it failed before the build ran, or it was cancelled before it ran).
+        The ids marked."""
+        ...
+
 
 class PgBuildCatalog:
     """The app's database: every stored document, read from DATA_DIR."""
@@ -231,6 +239,14 @@ class PgBuildCatalog:
     async def fail(self, index_id: int, error: str) -> None:
         await indexes.fail_index(self._pool, index_id, error)
 
+    async def fail_stopped(self) -> list[int]:
+        return await indexes.fail_stopped_builds(
+            self._pool,
+            stale_error=STALE_ERROR,
+            worker_died=WORKER_DIED_ERROR,
+            cancelled=CANCELLED_ERROR,
+        )
+
 
 class IndexBuilder:
     """Runs `build_index` jobs. Only an index embedded with `embedder_model`, the model this
@@ -245,6 +261,14 @@ class IndexBuilder:
         self._catalog = catalog
         self._pipelines = pipelines
         self._model = embedder_model
+
+    async def fail_stopped(self) -> list[int]:
+        """Mark failed the indexes whose build job ended without building them: see
+        `BuildCatalog.fail_stopped`."""
+        failed = await self._catalog.fail_stopped()
+        for index_id in failed:
+            logger.warning("Index %s failed: its build job stopped before it was built", index_id)
+        return failed
 
     async def build(self, index_id: int, on_progress: BuildProgress | None = None) -> BuildStats:
         """Build the index and mark it ready with its stats. Raises BuildFailed, with the index

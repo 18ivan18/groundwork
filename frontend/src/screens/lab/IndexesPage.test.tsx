@@ -198,6 +198,36 @@ describe("Lab indexes screen", () => {
     });
   });
 
+  it("offers a failed index a rebuild of the same spec, and a delete", async () => {
+    const bodies: unknown[] = [];
+    let indexes = [ACTIVE, FAILED];
+    labApi(() => indexes, {
+      "POST /api/lab/indexes": ({ init }: FakeRequest) => {
+        bodies.push(JSON.parse(String(init.body)));
+        indexes = [ACTIVE, { ...FAILED, status: "building", error: null, job_id: "job-10" }];
+        return json(indexes[1], { status: 202 });
+      },
+    });
+    await renderApp("/lab/indexes", { user: "admin" });
+
+    const failed = within(await row("semantic-std-llm"));
+    expect(failed.getByRole("button", { name: "Delete semantic-std-llm" })).toBeTruthy();
+    fireEvent.click(failed.getByRole("button", { name: "Rebuild semantic-std-llm" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(bodies).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rebuild" }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({
+      chunker: FAILED.chunker,
+      chunker_params: FAILED.chunker_params,
+      contextualizer: FAILED.contextualizer,
+      contextualizer_params: FAILED.contextualizer_params,
+      name: "semantic-std-llm",
+    });
+    expect(await within(await row("semantic-std-llm")).findByText("Building")).toBeTruthy();
+  });
+
   it("shows why the server refused a new index", async () => {
     labApi([ACTIVE], {
       "POST /api/lab/indexes": json({ detail: "chunk_overlap must be below chunk_tokens." }, { status: 422 }),
