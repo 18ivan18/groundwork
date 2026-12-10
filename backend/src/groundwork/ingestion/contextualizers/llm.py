@@ -31,8 +31,9 @@ from groundwork.llm.resilient import ResilientLLM
 from groundwork.prompts.loader import Prompt
 
 # Output tokens per call. The reasoning models count their reasoning in it, so it is well above
-# the length of two sentences; the context itself is cut to `max_context_tokens`.
-REPLY_MAX_TOKENS = 1024
+# the length of two sentences; the context itself is cut to `max_context_tokens`. gpt-oss-20b
+# used up to 989 on northwind (median 241) and ran out of 1,024 on a long engineering document.
+REPLY_MAX_TOKENS = 4096
 DEFAULT_MAX_CONTEXT_TOKENS = 80
 DEFAULT_MAX_DOCUMENT_TOKENS = 8000
 

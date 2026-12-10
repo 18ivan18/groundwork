@@ -15,6 +15,7 @@ from groundwork.ingestion.contextualizers import (
     build_contextualizer,
     check_budget,
 )
+from groundwork.ingestion.contextualizers.llm import REPLY_MAX_TOKENS
 from groundwork.ingestion.structure.base import Section
 from groundwork.llm.base import Completion, RateLimitError, TextBlock, Usage
 from groundwork.llm.fake import FakeLLM
@@ -119,6 +120,17 @@ async def test_each_chunk_is_situated_with_the_document_as_the_system_prompt() -
         "max_document_tokens": 8000,
         "requests_per_minute": None,
     }
+
+
+async def test_the_reply_cap_leaves_a_reasoning_model_room_to_finish() -> None:
+    """gpt-oss counts its reasoning in the reply: on northwind it used up to 989 tokens, and a
+    1,024 cap truncated it on a long engineering document (eval/chunking_results.md)."""
+    fake = replying("One.", "Two.")
+
+    await llm_contextualizer(fake).contextualize(DOCUMENT, TEXT, SECTIONS, CHUNKS)
+
+    assert {call.max_tokens for call in fake.calls} == {REPLY_MAX_TOKENS}
+    assert REPLY_MAX_TOKENS >= 4096
 
 
 async def test_cost_adds_up_every_calls_usage_at_the_routes_price() -> None:
