@@ -238,3 +238,31 @@ Best dense similarity: answerable min 0.470, median 0.718; off-topic max 0.266; 
 | 0.50 | 107/108 | 6/6 | 3/9 |
 | 0.55 | 107/108 | 6/6 | 5/9 |
 | 0.60 | 100/108 | 6/6 | 7/9 |
+
+## Held-out set (run once)
+
+eval/heldout.jsonl, scored once per milestone on the chosen configuration's index, the same way as above (`--heldout`). Restricted questions are left out.
+
+### books (held out)
+
+| Configuration | Chunks | Mode | S@1 | S@3 | S@6 | S@10 | Recall@6 | Recall@20 | MRR |
+|---|---|---|---|---|---|---|---|---|---|
+| window-400-header | 1,184 | dense | 0.20 | 0.20 | 0.60 | 0.60 | 0.60 | 0.60 | 0.273 |
+| window-400-header | 1,184 | hybrid | 0.20 | 0.20 | 0.20 | 0.60 | 0.20 | 1.00 | 0.249 |
+| window-400-header | 1,184 | reranked | 0.20 | 0.40 | 0.40 | 0.40 | 0.40 | 1.00 | 0.300 |
+
+### engineering (held out)
+
+| Configuration | Chunks | Mode | S@1 | S@3 | S@6 | S@10 | Recall@6 | Recall@20 | MRR |
+|---|---|---|---|---|---|---|---|---|---|
+| window-400-header | 2,435 | dense | 0.67 | 0.83 | 0.83 | 0.83 | 0.83 | 1.00 | 0.722 |
+| window-400-header | 2,435 | hybrid | 0.67 | 0.67 | 0.83 | 0.83 | 0.83 | 1.00 | 0.694 |
+| window-400-header | 2,435 | reranked | 0.50 | 0.83 | 1.00 | 1.00 | 1.00 | 1.00 | 0.667 |
+
+### northwind (held out)
+
+| Configuration | Chunks | Mode | S@1 | S@3 | S@6 | S@10 | Recall@6 | Recall@20 | MRR |
+|---|---|---|---|---|---|---|---|---|---|
+| window-400-header | 132 | dense | 0.86 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.905 |
+| window-400-header | 132 | hybrid | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.000 |
+| window-400-header | 132 | reranked | 0.86 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.929 |
