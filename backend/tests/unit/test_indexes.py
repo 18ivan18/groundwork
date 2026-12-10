@@ -21,6 +21,7 @@ from groundwork.retrieval.indexes import (
     finish_index,
     get_index,
     get_index_by_id,
+    get_index_listing,
     hnsw_index_name,
     list_indexes,
     mark_unpublished,
@@ -213,6 +214,20 @@ async def test_listing_counts_each_index_s_chunks_and_documents(pool: Pool) -> N
     listed = {item.index.name: (item.chunks, item.documents) for item in await list_indexes(pool)}
 
     assert listed == {"test": (3, 2), "other": (0, 0)}
+
+
+async def test_one_index_is_listed_with_its_own_counts(pool: Pool) -> None:
+    a = PgVectorStore(pool, await ensure_index(pool, SPEC))
+    other = await ensure_index(pool, replace(SPEC, name="other"))
+    await a.add(document("one"), "h1", [CHUNK, CHUNK], [VECTOR, VECTOR])
+    await a.add(document("two"), "h2", [CHUNK], [VECTOR])
+
+    one = await get_index_listing(pool, a.index.id)
+    empty = await get_index_listing(pool, other.id)
+
+    assert one is not None and (one.index.name, one.chunks, one.documents) == ("test", 3, 2)
+    assert empty is not None and (empty.chunks, empty.documents) == (0, 0)
+    assert await get_index_listing(pool, 999) is None
 
 
 async def test_the_active_index_cannot_be_retired(pool: Pool) -> None:

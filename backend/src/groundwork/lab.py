@@ -6,6 +6,7 @@ searches as another user, and that ACL runs inside the retriever as for any sear
 """
 
 import re
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,8 @@ from groundwork.retrieval.reranker import Reranker
 from groundwork.retrieval.sparse import SparseCache
 
 DOCUMENT_LIMIT = 200
+# Indexes whose BM25 the lab keeps loaded, the ones compared last: each holds a whole index.
+SPARSE_CACHED = 4
 
 
 @dataclass(frozen=True)
@@ -122,7 +125,8 @@ class LabRetrievers:
         self._pool = pool
         self._embedder = embedder
         self._reranker = reranker
-        self._sparse: dict[int, SparseCache] = {}
+        # Least recently compared first.
+        self._sparse: OrderedDict[int, SparseCache] = OrderedDict()
 
     @property
     def settings(self) -> Settings:
@@ -148,7 +152,16 @@ class LabRetrievers:
         if sparse is None:
             sparse = SparseCache(store, bm25_root(self._settings), check_seconds=0)
             self._sparse[index.id] = sparse
+            while len(self._sparse) > SPARSE_CACHED:
+                self._sparse.popitem(last=False)
+        else:
+            self._sparse.move_to_end(index.id)
         return make_retriever(self._settings, self._embedder, store, sparse, self._reranker)
+
+    @property
+    def sparse_cached(self) -> tuple[int, ...]:
+        """The indexes whose BM25 is kept, least recently compared first."""
+        return tuple(self._sparse)
 
     def forget(self, index_id: int) -> None:
         self._sparse.pop(index_id, None)

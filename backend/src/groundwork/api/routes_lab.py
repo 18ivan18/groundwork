@@ -6,12 +6,12 @@ unknown route gives. Compare searches with another user's access, applied inside
 for that user's own searches.
 """
 
+import asyncio
 import hashlib
 import json
 import re
 import shutil
 import time
-from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
@@ -39,7 +39,7 @@ from groundwork.api.schemas import (
     LabIndexChunks,
 )
 from groundwork.container import bm25_root
-from groundwork.domain.models import SearchFilters
+from groundwork.domain.models import Access, SearchFilters
 from groundwork.ingestion.chunkers import build_chunker
 from groundwork.ingestion.contextualizers import check_params
 from groundwork.ingestion.pg_jobs import insert_job
@@ -56,6 +56,8 @@ from groundwork.retrieval.indexes import (
     delete_retired_index,
     ensure_index,
     get_index_by_id,
+    get_index_listing,
+    latest_build_job,
     latest_build_jobs,
     list_indexes,
     model_slug,
@@ -74,29 +76,30 @@ CONFLICT: dict[int | str, dict[str, Any]] = {
 }
 
 
-def _number(value: Any) -> float | None:
+def _float_or_none(value: Any) -> float | None:
     return float(value) if isinstance(value, int | float) else None
 
 
-def _count(value: Any) -> int | None:
+def _int_or_none(value: Any) -> int | None:
     return int(value) if isinstance(value, int | float) else None
 
 
-def _section(stats: Any, key: str) -> dict[str, Any]:
-    section = stats.get(key) if isinstance(stats, dict) else None
-    return section if isinstance(section, dict) else {}
+def _stats_part(stats: Any, key: str) -> dict[str, Any]:
+    """One part of `build_stats` (`chunking`, `context`), or {} when it is missing."""
+    part = stats.get(key) if isinstance(stats, dict) else None
+    return part if isinstance(part, dict) else {}
 
 
 def build_of(stats: Any) -> IndexBuild:
     """From `indexes.build_stats`: {seconds, chunking: ChunkingCost, context: ContextCost, ...}.
     Anything missing is null."""
-    chunking, context = _section(stats, "chunking"), _section(stats, "context")
+    chunking, context = _stats_part(stats, "chunking"), _stats_part(stats, "context")
     return IndexBuild(
-        seconds=_number(stats.get("seconds")) if isinstance(stats, dict) else None,
-        llm_cost_usd=_number(context.get("cost_usd")),
-        llm_input_tokens=_count(context.get("input_tokens")),
-        llm_output_tokens=_count(context.get("output_tokens")),
-        sentences_embedded=_count(chunking.get("sentences_embedded")),
+        seconds=_float_or_none(stats.get("seconds")) if isinstance(stats, dict) else None,
+        llm_cost_usd=_float_or_none(context.get("cost_usd")),
+        llm_input_tokens=_int_or_none(context.get("input_tokens")),
+        llm_output_tokens=_int_or_none(context.get("output_tokens")),
+        sentences_embedded=_int_or_none(chunking.get("sentences_embedded")),
     )
 
 
@@ -116,8 +119,7 @@ def index_response(listing: IndexListing, job_id: str | None) -> IndexResponse:
         generation=index.generation,
         chunks=listing.chunks,
         documents=listing.documents,
-        # Always set in Postgres, which the lab needs.
-        created_at=index.created_at or datetime.now(UTC),
+        created_at=listing.created_at,
         error=index.error,
         build=build_of(index.build_stats),
         job_id=job_id,
@@ -133,10 +135,10 @@ async def _responses(lab: LabRetrievers) -> list[IndexResponse]:
 
 
 async def _response(lab: LabRetrievers, index_id: int) -> IndexResponse:
-    for response in await _responses(lab):
-        if response.id == index_id:
-            return response
-    raise HTTPException(status.HTTP_404_NOT_FOUND, "No such index.")
+    listing = await get_index_listing(lab.pool, index_id)
+    if listing is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such index.")
+    return index_response(listing, await latest_build_job(lab.pool, index_id))
 
 
 async def _index(lab: LabRetrievers, index_id: int) -> IndexInfo:
@@ -275,7 +277,9 @@ async def delete_index(index_id: IndexId, lab: LabDep) -> Response:
     except IndexStateError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     lab.forget(index_id)
-    shutil.rmtree(bm25_root(lab.settings) / str(index_id), ignore_errors=True)
+    await asyncio.to_thread(
+        shutil.rmtree, bm25_root(lab.settings) / str(index_id), ignore_errors=True
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -360,7 +364,7 @@ async def _side(
     body: CompareRequest,
     filters: SearchFilters | None,
     evidence: re.Pattern[str] | None,
-    access: Any,
+    access: Access,
 ) -> CompareSide:
     retriever = lab.retriever(index)
     top_k = body.top_k or lab.settings.top_k

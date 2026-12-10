@@ -203,17 +203,39 @@ class IndexListing:
     chunks: int
     documents: int
 
+    @property
+    def created_at(self) -> datetime:
+        """Postgres sets it on every row, and only indexes in Postgres are listed."""
+        assert self.index.created_at is not None
+        return self.index.created_at
+
+
+_LISTING = (
+    "SELECT {columns}, count(c.id), count(DISTINCT c.document_id) FROM indexes i "
+    "LEFT JOIN chunks c ON c.index_id = i.id {where} GROUP BY i.id ORDER BY i.id"
+).replace("{columns}", ", ".join(f"i.{column.strip()}" for column in _COLUMNS.split(",")))
+
+
+def _listing(row: TupleRow) -> IndexListing:
+    return IndexListing(_from_row(row[:-2]), int(row[-2]), int(row[-1]))
+
 
 async def list_indexes(pool: Pool) -> list[IndexListing]:
     """Every index, oldest first, with how many chunks and documents it holds."""
-    columns = ", ".join(f"i.{column.strip()}" for column in _COLUMNS.split(","))
+    async with pool.connection() as connection:
+        cursor = await connection.execute(_LISTING.replace("{where}", ""))
+        rows = await cursor.fetchall()
+    return [_listing(row) for row in rows]
+
+
+async def get_index_listing(pool: Pool, index_id: int) -> IndexListing | None:
+    """One index with how many chunks and documents it holds, counting only its own."""
     async with pool.connection() as connection:
         cursor = await connection.execute(
-            f"SELECT {columns}, count(c.id), count(DISTINCT c.document_id) FROM indexes i "
-            f"LEFT JOIN chunks c ON c.index_id = i.id GROUP BY i.id ORDER BY i.id"
+            _LISTING.replace("{where}", "WHERE i.id = %s"), (index_id,)
         )
-        rows = await cursor.fetchall()
-    return [IndexListing(_from_row(row[:-2]), int(row[-2]), int(row[-1])) for row in rows]
+        row = await cursor.fetchone()
+    return _listing(row) if row else None
 
 
 async def finish_index(pool: Pool, index_id: int, build_stats: Mapping[str, Any]) -> None:
