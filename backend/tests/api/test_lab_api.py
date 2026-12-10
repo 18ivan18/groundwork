@@ -335,6 +335,40 @@ async def test_bad_parameters_are_refused(
     assert len(listed) == 2
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            {"chunker": "window", "chunker_params": {"chunk_tokens": 100, "chunk_overlap": 100}},
+            "chunk_overlap must be smaller than chunk_tokens",
+        ),
+        (
+            {"chunker": "semantic", "chunker_params": SEMANTIC | {"buffer": 2}},
+            "buffer must be at most 1, got 2",
+        ),
+        (
+            {
+                "chunker": "window",
+                "chunker_params": WINDOW,
+                "contextualizer": "llm",
+                "contextualizer_params": {"max_context_tokens": 0},
+            },
+            "max_context_tokens must be a positive whole number, not 0",
+        ),
+    ],
+)
+async def test_parameters_are_checked_by_the_builders_and_their_message_returned(
+    settings: Settings, pool: Pool, body: dict[str, Any], message: str
+) -> None:
+    await active_and_other(pool, settings)
+
+    async with api_worker(settings) as client:
+        response = await client.post("/api/lab/indexes", json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": message}
+
+
 async def test_activating_a_ready_index_moves_the_app_to_it(settings: Settings, pool: Pool) -> None:
     active, other = await active_and_other(pool, settings)
 

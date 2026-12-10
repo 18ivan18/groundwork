@@ -17,7 +17,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from groundwork.domain.models import Chunk, make_chunk_id
-from groundwork.ingestion.chunkers.base import ChunkingCost, check_keys, integer
+from groundwork.ingestion.chunkers.base import (
+    MAX_CHUNK_TOKENS,
+    ChunkingCost,
+    check_keys,
+    integer,
+)
 from groundwork.ingestion.chunking import (
     _BOUNDARY,
     _FALLBACK_BOUNDARIES,
@@ -33,6 +38,8 @@ from groundwork.ingestion.structure import Section
 from groundwork.retrieval.embedder import Embedder
 
 BREAKPOINTS = ("percentile", "std")
+# Neighbours embedded either side of each sentence: none or one (the handoff's 0/1).
+MAX_BUFFER = 1
 _KEYS = {"breakpoint", "threshold", "buffer", "min_tokens", "max_tokens"}
 
 
@@ -80,9 +87,9 @@ class SemanticChunker:
             raise ValueError("a std threshold must not be negative")
         self.breakpoint: str = breakpoint_
         self.threshold = float(threshold)
-        self.buffer = integer(params, "buffer", minimum=0)
+        self.buffer = integer(params, "buffer", minimum=0, maximum=MAX_BUFFER)
         self.min_tokens = integer(params, "min_tokens", minimum=0)
-        self.max_tokens = integer(params, "max_tokens", minimum=1)
+        self.max_tokens = integer(params, "max_tokens", minimum=1, maximum=MAX_CHUNK_TOKENS)
         if self.min_tokens > self.max_tokens:
             raise ValueError("min_tokens must not exceed max_tokens")
         self.params: Mapping[str, Any] = {

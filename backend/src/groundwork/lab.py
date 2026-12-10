@@ -133,6 +133,11 @@ class LabRetrievers:
         return self._pool
 
     @property
+    def embedder(self) -> Embedder:
+        """The configured embedder: what a new index is built with."""
+        return self._embedder
+
+    @property
     def dimension(self) -> int:
         """Of the configured embedder: what a new index is built with."""
         return self._embedder.dimension

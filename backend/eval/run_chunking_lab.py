@@ -57,6 +57,7 @@ from groundwork.container import Pipelines, build_embedder, build_reranker, make
 from groundwork.db.databases import WrongDatabaseError, eval_database_name, open_eval_database
 from groundwork.db.pool import Pool
 from groundwork.domain.models import SearchFilters
+from groundwork.ingestion.contextualizers import LLM_NAMES
 from groundwork.ingestion.corpora_bundle import corpora_version, ensure_corpora
 from groundwork.ingestion.corpus import CorpusEntry, corpus_entries
 from groundwork.ingestion.index_build import BuildFailed, build_index, corpus_sources
@@ -117,7 +118,7 @@ class LabConfig(BaseModel):
 
     @property
     def uses_llm(self) -> bool:
-        return "llm" in self.contextualizer
+        return self.contextualizer in LLM_NAMES
 
 
 class Sweeps(BaseModel):

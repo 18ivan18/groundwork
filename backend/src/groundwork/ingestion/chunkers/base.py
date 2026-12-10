@@ -54,7 +54,14 @@ def check_keys(name: str, params: Mapping[str, Any], allowed: set[str]) -> None:
         raise ValueError(f"unknown {name} chunker parameters: {', '.join(sorted(unknown))}")
 
 
-def integer(params: Mapping[str, Any], key: str, *, minimum: int) -> int:
+# The largest chunk size any chunker accepts. The embedder's limit is lower, and the build checks
+# each chunk against it; this only stops absurd values early.
+MAX_CHUNK_TOKENS = 8192
+
+
+def integer(
+    params: Mapping[str, Any], key: str, *, minimum: int, maximum: int | None = None
+) -> int:
     if key not in params:
         raise ValueError(f"missing chunker parameter {key}")
     value = params[key]
@@ -63,4 +70,6 @@ def integer(params: Mapping[str, Any], key: str, *, minimum: int) -> int:
         raise ValueError(f"{key} must be an integer, got {value!r}")
     if value < minimum:
         raise ValueError(f"{key} must be at least {minimum}, got {value}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{key} must be at most {maximum}, got {value}")
     return value

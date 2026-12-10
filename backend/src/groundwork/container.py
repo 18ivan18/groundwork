@@ -11,15 +11,15 @@ from typing import Protocol
 from groundwork.config import Settings
 from groundwork.db.pool import Pool, open_pool
 from groundwork.domain.users import User
-from groundwork.ingestion.contextualizers import PROMPT_NAME as CONTEXT_PROMPT
 from groundwork.ingestion.contextualizers import (
+    LLM_NAMES,
     ContextCache,
     ContextStore,
     MemoryContextCache,
 )
+from groundwork.ingestion.contextualizers import PROMPT_NAME as CONTEXT_PROMPT
 from groundwork.ingestion.jobs import JobQueue, MemoryJobQueue
 from groundwork.ingestion.pipeline import (
-    LLM_CONTEXTUALIZERS,
     ContextLLM,
     IndexPipeline,
     PipelineError,
@@ -171,7 +171,7 @@ class Pipelines:
         return index_pipeline(
             spec,
             self._embedder,
-            context_llm=self.context_llm() if spec.contextualizer in LLM_CONTEXTUALIZERS else None,
+            context_llm=self.context_llm() if spec.contextualizer in LLM_NAMES else None,
             # Indexes made before M6 name no window: the settings' one is what built them.
             window_defaults={
                 "chunk_tokens": settings.chunk_tokens,

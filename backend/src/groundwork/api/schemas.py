@@ -514,71 +514,6 @@ IndexStatusName = Literal["building", "ready", "retired", "failed"]
 SearchModeName = Literal["reranked", "hybrid", "dense", "sparse"]
 
 
-class _StrictParams(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    def check(self) -> None:
-        """Rules between fields. Raises ValueError."""
-
-
-class WindowParams(_StrictParams):
-    chunk_tokens: int = Field(ge=20, le=8192, description="Tokens per chunk at most.")
-    chunk_overlap: int = Field(ge=0, description="Tokens each chunk shares with the one before.")
-
-    def check(self) -> None:
-        if self.chunk_overlap >= self.chunk_tokens:
-            raise ValueError("chunk_overlap must be smaller than chunk_tokens")
-
-
-class SemanticParams(_StrictParams):
-    breakpoint: Literal["percentile", "std"] = Field(
-        description="How the cut threshold is read from the distances between sentences."
-    )
-    threshold: float = Field(
-        gt=0, le=100, description="The percentile (90, 95) or the standard deviations (1.0, 1.5)."
-    )
-    buffer: Literal[0, 1] = Field(description="Neighbouring sentences embedded with each one.")
-    min_tokens: int = Field(ge=1, description="Smaller chunks are merged into a neighbour.")
-    max_tokens: int = Field(ge=20, le=8192, description="Larger chunks are split by the window.")
-
-    def check(self) -> None:
-        if self.min_tokens >= self.max_tokens:
-            raise ValueError("min_tokens must be smaller than max_tokens")
-        if self.breakpoint == "percentile" and self.threshold < 1:
-            raise ValueError("a percentile threshold is between 1 and 100")
-
-
-class NoParams(_StrictParams):
-    """For a contextualizer that takes none."""
-
-
-class LLMContextParams(_StrictParams):
-    max_context_tokens: int | None = Field(
-        default=None, ge=1, le=400, description="The written context is cut to this many tokens."
-    )
-    max_document_tokens: int | None = Field(
-        default=None,
-        ge=1,
-        description="Above this, the model gets the chunk's section, title and outline instead "
-        "of the whole document.",
-    )
-    requests_per_minute: int | None = Field(
-        default=None, ge=1, description="Paces the LLM calls; null for no pacing."
-    )
-
-
-CHUNKER_PARAMS: dict[str, type[_StrictParams]] = {
-    "window": WindowParams,
-    "semantic": SemanticParams,
-}
-CONTEXTUALIZER_PARAMS: dict[str, type[_StrictParams]] = {
-    "none": NoParams,
-    "header": NoParams,
-    "llm": LLMContextParams,
-    "header+llm": LLMContextParams,
-}
-
-
 class CreateIndexRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -594,12 +529,19 @@ class CreateIndexRequest(BaseModel):
     )
 
     chunker: ChunkerName = Field(description="How documents are cut into chunks.")
-    chunker_params: dict[str, JsonValue] = Field(description="The chunker's parameters.")
+    chunker_params: dict[str, JsonValue] = Field(
+        description="The chunker's parameters, checked by the chunker itself (a 422 names what "
+        "is wrong). window: `chunk_tokens`, `chunk_overlap`. semantic: `breakpoint` "
+        "(percentile or std), `threshold`, `buffer` (0 or 1), `min_tokens`, `max_tokens`."
+    )
     contextualizer: ContextualizerName = Field(
         default="header", description="What is prepended to each chunk for indexing."
     )
     contextualizer_params: dict[str, JsonValue] = Field(
-        default={}, description="The contextualizer's parameters."
+        default={},
+        description="The contextualizer's parameters: none for none and header; for llm and "
+        "header+llm, optionally `max_context_tokens`, `max_document_tokens` and "
+        "`requests_per_minute`.",
     )
     name: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.+_-]{0,62}$")] | None = Field(
         default=None, description="The index's name; derived from its spec when left out."

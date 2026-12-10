@@ -18,6 +18,7 @@ from typing import Any
 from groundwork.domain.models import Chunk, Document, DocumentMeta, content_hash, indexed_text
 from groundwork.ingestion.chunkers import Chunker, build_chunker
 from groundwork.ingestion.contextualizers import (
+    LLM_NAMES,
     ContextStore,
     Contextualizer,
     build_contextualizer,
@@ -34,9 +35,6 @@ from groundwork.retrieval.store import ChunkStore
 # Chunks per embedding call. Only progress reporting needs batches: the embedder batches again
 # inside each call.
 EMBED_BATCH = 64
-
-# The contextualizers that call the `contextualize` task's LLM.
-LLM_CONTEXTUALIZERS = frozenset({"llm", "header+llm"})
 
 # Receives the share of chunks embedded so far, from 0.0 to 1.0. Called in the embedding thread;
 # an exception it raises stops the embedding.
@@ -153,7 +151,7 @@ def index_pipeline(
     params: Mapping[str, Any] = spec.chunker_params
     if spec.chunker == "window" and not params and window_defaults is not None:
         params = window_defaults
-    if spec.contextualizer in LLM_CONTEXTUALIZERS and context_llm is None:
+    if spec.contextualizer in LLM_NAMES and context_llm is None:
         raise PipelineError(
             f"Index {spec.name} writes contexts with an LLM, and none is available: give a "
             "provider of the contextualize task in conf/models.yaml an API key."

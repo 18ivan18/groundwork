@@ -39,10 +39,13 @@ from groundwork.llm.resilient import ResilientLLM
 from groundwork.prompts.loader import Prompt
 
 NAMES = ("none", "header", "llm", "header+llm")
+# The contextualizers that call the `contextualize` task's LLM.
+LLM_NAMES = frozenset({"llm", "header+llm"})
 # The prompt the LLM contextualizer uses (prompts/contextualize/).
 PROMPT_NAME = "contextualize"
 
 __all__ = [
+    "LLM_NAMES",
     "NAMES",
     "PROMPT_NAME",
     "ContextBudgetError",
@@ -53,6 +56,7 @@ __all__ = [
     "MemoryContextCache",
     "build_contextualizer",
     "check_budget",
+    "check_params",
     "context_key",
     "document_hash",
     "indexed_text",
@@ -82,6 +86,23 @@ def _rate(params: Mapping[str, Any]) -> float | None:
     return value
 
 
+def check_params(name: str, params: Mapping[str, Any]) -> None:
+    """Raises ValueError, with a message that is safe to show, unless `name` is a contextualizer
+    and `params` are valid for it. `build_contextualizer` runs the same check, so this is how
+    to check a spec without the LLM it would need."""
+    if name in ("none", "header"):
+        _no_params(name, params)
+        return
+    if name not in LLM_NAMES:
+        raise ValueError(f"Unknown contextualizer {name!r}: choose one of {', '.join(NAMES)}")
+    unknown = set(params) - _LLM_PARAMS
+    if unknown:
+        raise ValueError(f"Unknown parameters for the {name} contextualizer: {sorted(unknown)}")
+    _positive_int(params, "max_context_tokens", DEFAULT_MAX_CONTEXT_TOKENS)
+    _positive_int(params, "max_document_tokens", DEFAULT_MAX_DOCUMENT_TOKENS)
+    _rate(params)
+
+
 def build_contextualizer(
     name: str,
     params: Mapping[str, Any],
@@ -93,20 +114,14 @@ def build_contextualizer(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> Contextualizer:
-    """The named contextualizer. ValueError on an unknown name or bad parameters, or when `llm`
-    or `header+llm` lacks the LLM, the prompt or the token counter. Without a cache, contexts
-    are cached in memory for this contextualizer only."""
+    """The named contextualizer. ValueError on an unknown name or bad parameters (see
+    `check_params`), or when `llm` or `header+llm` lacks the LLM, the prompt or the token
+    counter. Without a cache, contexts are cached in memory for this contextualizer only."""
+    check_params(name, params)
     if name == "none":
-        _no_params(name, params)
         return NoContext()
     if name == "header":
-        _no_params(name, params)
         return HeaderContext()
-    if name not in ("llm", "header+llm"):
-        raise ValueError(f"Unknown contextualizer {name!r}: choose one of {', '.join(NAMES)}")
-    unknown = set(params) - _LLM_PARAMS
-    if unknown:
-        raise ValueError(f"Unknown parameters for the {name} contextualizer: {sorted(unknown)}")
     if llm is None or prompt is None or counter is None:
         raise ValueError(f"The {name} contextualizer needs an LLM, a prompt and a token counter")
     contextualizer = LLMContextualizer(

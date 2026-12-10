@@ -18,13 +18,10 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi import Path as PathParam
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import ValidationError
 
 from groundwork.api.deps import AdminUser, ContainerDep, LabDep
 from groundwork.api.routes_ask import to_filters
 from groundwork.api.schemas import (
-    CHUNKER_PARAMS,
-    CONTEXTUALIZER_PARAMS,
     AskRequest,
     ComparePassage,
     CompareRequest,
@@ -43,8 +40,11 @@ from groundwork.api.schemas import (
 )
 from groundwork.container import bm25_root
 from groundwork.domain.models import SearchFilters
+from groundwork.ingestion.chunkers import build_chunker
+from groundwork.ingestion.contextualizers import check_params
 from groundwork.ingestion.pg_jobs import insert_job
 from groundwork.lab import LabRetrievers, chunk_stats, find_documents, get_document, index_chunks
+from groundwork.retrieval.embedder import Embedder
 from groundwork.retrieval.indexes import (
     BUILD_INDEX,
     IndexInfo,
@@ -172,23 +172,16 @@ def _derived_name(request: CreateIndexRequest, model: str) -> str:
     return name
 
 
-def _checked(request: CreateIndexRequest) -> CreateIndexRequest:
-    """The request with its parameters as validated, or a 422."""
+def _checked(request: CreateIndexRequest, embedder: Embedder) -> CreateIndexRequest:
+    """The request with its parameters as the builders read them, or a 422 with their reason.
+    The builders hold every limit: the API checks a spec by building its chunker and checking
+    its contextualizer's parameters, as a build would."""
     try:
-        chunker = CHUNKER_PARAMS[request.chunker].model_validate(request.chunker_params)
-        chunker.check()
-        context = CONTEXTUALIZER_PARAMS[request.contextualizer].model_validate(
-            request.contextualizer_params
-        )
-        context.check()
-    except (ValidationError, ValueError) as error:
+        chunker = build_chunker(request.chunker, request.chunker_params, embedder=embedder)
+        check_params(request.contextualizer, request.contextualizer_params)
+    except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    return request.model_copy(
-        update={
-            "chunker_params": chunker.model_dump(mode="json"),
-            "contextualizer_params": context.model_dump(mode="json", exclude_unset=True),
-        }
-    )
+    return request.model_copy(update={"chunker_params": dict(chunker.params)})
 
 
 @router.post(
@@ -207,7 +200,7 @@ def _checked(request: CreateIndexRequest) -> CreateIndexRequest:
     },
 )
 async def create_index(body: CreateIndexRequest, lab: LabDep, admin: AdminUser) -> IndexResponse:
-    body = _checked(body)
+    body = _checked(body, lab.embedder)
     model = lab.settings.embedding_model
     spec = IndexSpec(
         name=body.name or _derived_name(body, model),
