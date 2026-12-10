@@ -348,6 +348,23 @@ class Lab:
             stopped=stopped,
         )
 
+    async def require_built(self, config: LabConfig, collections: Sequence[str]) -> None:
+        """Raises ValueError unless the configuration's index is built, with this spec, for
+        these collections: the held-out set never builds or rebuilds one."""
+        spec = index_spec(config, self.embedder(config.embedder).dimension)
+        index = await get_index(self.pool, spec.name)
+        lab = index.build_stats.get("lab", {}) if index is not None else {}
+        if (
+            index is None
+            or index.spec != spec
+            or index.status != "ready"
+            or lab.get("corpora_version", "") != (self.version or "")
+            or set(collections) - set(lab.get("collections", {}))
+        ):
+            raise ValueError(
+                f"{config.name} is not built for {', '.join(collections)}: run it first"
+            )
+
     async def _index(self, spec: IndexSpec) -> IndexInfo:
         """The index of this spec, emptied first if it was built another way or on other
         corpora."""
@@ -571,14 +588,24 @@ async def run_lab(
     keep: bool = True,
     router: LLMRouter | None = None,
     environment: Record | None = None,
+    heldout: bool = False,
     log: Callable[[str], None] = print,
 ) -> None:
     """Build and measure the matrix's configurations (those in `only`, on `collections`), then
-    the sweeps, and write the report from every record so far."""
+    the sweeps, and write the report from every record so far.
+
+    With `heldout`, score eval/heldout.jsonl instead, on the indexes of the configurations in
+    `only`, which must be built already, and record it apart: the held-out set is used once."""
     if only and (unknown := only - {c.name for c in matrix.configs}):
         raise ValueError(f"No configuration {', '.join(sorted(unknown))}")
+    if heldout and not only:
+        raise ValueError("The held-out set is scored only on the configurations named in --only")
     wanted = [c for c in matrix.collections if collections is None or c in collections]
-    questions = [q for q in load_questions(EVAL_DIR / "questions.jsonl") if q.collection in wanted]
+    questions_file = "heldout.jsonl" if heldout else "questions.jsonl"
+    questions = [q for q in load_questions(EVAL_DIR / questions_file) if q.collection in wanted]
+    if heldout:
+        wanted = [c for c in wanted if any(q.collection == c for q in questions)]
+        sweeps = False
     raw_dir = ensure_corpora(settings)
     version = corpora_version(raw_dir)
     entries = corpus_entries(raw_dir, frozenset(wanted))
@@ -611,7 +638,11 @@ async def run_lab(
             if config.uses_llm and llm_stopped is not None:
                 log(f"{config.name}: skipped, the LLM is rate limited")
                 continue
+            if heldout:
+                await run.require_built(config, config_collections)
             record = await run.measure(config, config_collections)
+            if heldout:
+                record["type"] = "heldout"
             append_record(records_path, record)
             records.append(record)
             measured.append(config.name)
@@ -921,6 +952,19 @@ def render_report(matrix: Matrix, records: Sequence[Record], version: str | None
         "answerable best similarity, the way 0.58 was chosen; here each question is searched in "
         "its own collection.\n\n" + embedder_section(matrix, configs, environment),
     ]
+    held = {
+        c.name: newest[("heldout", c.name)] for c in matrix.configs if ("heldout", c.name) in newest
+    }
+    if held:
+        sections += [
+            "## Held-out set (run once)",
+            "eval/heldout.jsonl, scored once per milestone on the chosen configuration's index, "
+            "the same way as above (`--heldout`). Restricted questions are left out.",
+        ]
+        for collection in matrix.collections:
+            table = collection_table(collection, held)
+            if table.count("\n") > 1:
+                sections += [f"### {collection} (held out)", table]
     return "\n\n".join(section for section in sections if section)
 
 
@@ -1051,6 +1095,11 @@ def main() -> None:
         "--report-only", action="store_true", help="Write the report from the records only."
     )
     parser.add_argument(
+        "--heldout",
+        action="store_true",
+        help="Score eval/heldout.jsonl on the --only configurations' built indexes. Once.",
+    )
+    parser.add_argument(
         "--answer-eval",
         action="store_true",
         help="Then ask the answer eval (real LLM calls) on the best configurations' indexes.",
@@ -1075,7 +1124,8 @@ def main() -> None:
             collections=set(args.collections.split(",")) if args.collections else None,
             sweeps=not args.no_sweeps,
             keep=not args.drop,
-            environment=footprint(models) if measuring_embedders else None,
+            environment=footprint(models) if measuring_embedders and not args.heldout else None,
+            heldout=args.heldout,
         )
     )
     print(f"Wrote {REPORT}")

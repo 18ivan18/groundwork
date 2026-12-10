@@ -494,3 +494,53 @@ async def test_the_answer_eval_asks_on_a_lab_index_once_it_is_ready(
     with pytest.raises(SystemExit, match="no ready index"):
         async with run_answer_eval.open_eval_index(Settings(), "missing"):
             pass
+
+
+# The held-out set
+
+
+HELDOUT = [
+    {
+        "id": "h1",
+        "collection": "northwind",
+        "question": "Where do I book travel?",
+        "type": "single",
+        "documents": ["travel-md"],
+        "evidence": ["through the portal"],
+    }
+]
+
+
+@pytest.mark.db
+async def test_the_held_out_set_is_scored_on_an_index_already_built_and_reported_apart(
+    pool: Pool, lab_env: Path, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await empty_eval(database_url)
+    (lab_env / "heldout.jsonl").write_text("\n".join(map(json.dumps, HELDOUT)))
+    await run(lab_env, small_matrix(), CountingEmbedder(), monkeypatch, sweeps=False)
+    before = (lab_env / "results.md").read_text()
+
+    again = CountingEmbedder()
+    records = await run(lab_env, small_matrix(), again, monkeypatch, only={"base"}, heldout=True)
+
+    assert again.documents == 0
+    [held] = [r for r in records if r["type"] == "heldout"]
+    assert held["name"] == "base"
+    assert set(held["ranks"]) == {"northwind"}
+    after = (lab_env / "results.md").read_text()
+    section = after.split("## Held-out set (run once)")[1]
+    assert "| base |" in section
+    assert after.split("## Held-out set (run once)")[0].rstrip() == before.rstrip()
+
+
+@pytest.mark.db
+async def test_the_held_out_set_never_builds_an_index(
+    pool: Pool, lab_env: Path, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await empty_eval(database_url)
+    (lab_env / "heldout.jsonl").write_text("\n".join(map(json.dumps, HELDOUT)))
+
+    with pytest.raises(ValueError, match="not built"):
+        await run(
+            lab_env, small_matrix(), CountingEmbedder(), monkeypatch, only={"base"}, heldout=True
+        )
