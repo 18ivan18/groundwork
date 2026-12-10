@@ -91,8 +91,10 @@ async def pool(database_url: str) -> AsyncIterator[Pool]:
 @pytest.fixture
 async def hnsw_pool(database_url: str, pool: Pool) -> AsyncIterator[Pool]:
     """One connection that has to use the HNSW index. The test tables are tiny, so the planner
-    would rightly sort every chunk by distance; taking the sort away leaves the graph."""
-    options = "-c enable_seqscan=off -c enable_sort=off"
+    would rightly sort every chunk by distance; taking the sort away leaves the graph. Iterative
+    scans off too: pgvector 1.0 turns them on by default (strict_order), which would hide the
+    graph's cut-off at ef_search that these tests measure."""
+    options = "-c enable_seqscan=off -c enable_sort=off -c hnsw.iterative_scan=off"
     opened = await open_pool(make_conninfo(database_url, options=options), max_size=1)
     try:
         yield opened
