@@ -457,6 +457,29 @@ def test_the_report_shows_ingest_cost_and_why_a_configuration_stopped() -> None:
     assert "Stopped by a rate limit, retry after 3600s" in report
 
 
+def test_a_partial_build_is_never_the_best_configuration_and_is_marked_partial() -> None:
+    records = [
+        config_record("base", {"northwind": [[2]]}),
+        # Built northwind, then stopped on engineering: it scores best on northwind.
+        config_record(
+            "llm",
+            {"northwind": [[1]]},
+            stopped="The build failed: engineering/architecture-cgroups: LLMError",
+            collections=["northwind", "engineering"],
+        ),
+    ]
+
+    report = lab.render_report(report_matrix(), records, "corpora-v1")
+
+    headline = report.split("## Headline")[1].split("\n## ")[0]
+    assert "| northwind | 1 | 0.00 | 1.00 | 0.500 | base | 0.00 | 1.00 | 0.500 |" in headline
+    assert "llm" not in headline.split("|---|")[1]
+    cost = report.split("## Ingest cost")[1].split("\n## ")[0]
+    assert "| partial |" in next(line for line in cost.splitlines() if line.startswith("| llm "))
+    northwind = report.split("### northwind")[1].split("\n### ")[0]
+    assert "| llm (partial) | 10 | reranked | 1.00 |" in northwind
+
+
 def test_the_report_suggests_a_min_relevance_between_off_topic_and_answerable_scores() -> None:
     assert lab.suggest_min_relevance([0.70, 0.80], [0.40, 0.50]) == 0.6
     assert lab.suggest_min_relevance([0.45, 0.80], [0.50]) is None
@@ -544,3 +567,33 @@ async def test_the_held_out_set_never_builds_an_index(
         await run(
             lab_env, small_matrix(), CountingEmbedder(), monkeypatch, only={"base"}, heldout=True
         )
+
+
+def test_a_configuration_naming_no_embedder_uses_the_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "sentence_transformers")
+    monkeypatch.setenv("EMBEDDING_MODEL", "example/some-embedder")
+
+    choice = lab.LabConfig(name="base", chunker="window").embedder
+
+    assert (choice.provider, choice.model) == ("sentence_transformers", "example/some-embedder")
+
+
+def test_a_model_s_size_is_its_files_in_the_cache_counted_once(tmp_path: Path) -> None:
+    repo = tmp_path / "models--qdrant--bge-small-en-v1.5-onnx-q"
+    (repo / "blobs").mkdir(parents=True)
+    (repo / "blobs" / "abc").write_bytes(b"x" * 1000)
+    (repo / "blobs" / "def").write_bytes(b"y" * 24)
+    (repo / "snapshots" / "1").mkdir(parents=True)
+    (repo / "snapshots" / "1" / "model.onnx").symlink_to(repo / "blobs" / "abc")
+    (tmp_path / "models--other--model").mkdir()
+
+    assert lab.model_size("BAAI/bge-small-en-v1.5", [tmp_path / "missing", tmp_path]) == 1024
+    assert lab.model_size("Qwen/Qwen3-Embedding-0.6B", [tmp_path]) is None
+
+
+def test_only_another_embedder_than_the_apps_adds_the_extra_s_packages() -> None:
+    sizes = lab.footprint(["example/app-model", "example/other-model"], "example/app-model")
+
+    assert sizes["models"]["example/app-model"] == "model not cached"
+    assert sizes["models"]["example/other-model"].startswith("model not cached + ")
+    assert sizes["models"]["example/other-model"].endswith(" of packages")

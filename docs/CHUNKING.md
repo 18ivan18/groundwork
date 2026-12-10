@@ -61,13 +61,14 @@ time: header + context + chunk must fit, or the build fails rather than silently
 ## Results
 
 Re-ranked (the full pipeline), each question searched in its own collection, restricted questions
-left out, as the CI gate does.
+left out, as the CI gate does. Only configurations built in full can be the best; a build that
+stopped part way is marked partial in the report.
 
 | Collection | 400/header S@1 / S@6 / MRR | Best configuration | S@1 / S@6 / MRR |
 |---|---|---|---|
 | books (13) | 0.38 / 0.54 / 0.484 | 400/header | same |
 | engineering (27) | 0.70 / 0.96 / 0.820 | semantic p95, buffer 1, header | 0.70 / 1.00 / 0.822 |
-| northwind (23) | 0.96 / 1.00 / 0.978 | window 320, header+llm | 1.00 / 1.00 / 1.000 |
+| northwind (23) | 0.96 / 1.00 / 0.978 | semantic p90, buffer 1, header | 1.00 / 1.00 / 1.000 |
 | sec-10k (45) | 0.62 / 0.87 / 0.724 | 400/header | same |
 
 What the numbers say:
@@ -80,7 +81,9 @@ What the numbers say:
   than the breakpoint: buffer 1 beats buffer 0 on engineering (0.822 vs 0.773) at either percentile.
 - **LLM context.** Measured on northwind only (Ivan's decision: Groq's free tier can't carry the larger
   collections, D25). Northwind is at the ceiling already: header+llm moves one question from rank 2 to
-  rank 1. It cost 132 calls, 67.8K input and 35.8K output tokens, $0.03 and 12 minutes for 31
+  rank 1. Window 320 header+llm scores 1.00 / 1.00 / 1.000 there, but it was a partial build (the 31
+  northwind documents; it stopped on engineering) and it only tied semantic-p90-b1-header, which
+  needs no LLM, so it is not named best. It cost 132 calls, 67.8K input and 35.8K output tokens, $0.03 and 12 minutes for 31
   documents; a second index over the same chunks reused 131 cached contexts for $0.0004. Engineering
   (about 1,800 calls, over a million prompt tokens) did not fit Groq's limits and was stopped on its
   first document. **Whether LLM context helps is not settled by this run**; it needs engineering and

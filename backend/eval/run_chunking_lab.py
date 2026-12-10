@@ -16,6 +16,7 @@ import json
 import math
 import os
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -29,11 +30,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from huggingface_hub import scan_cache_dir
-from huggingface_hub.constants import HF_HUB_CACHE
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
-from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from run_eval import (
     K_VALUES,
@@ -76,6 +72,7 @@ from groundwork.retrieval.indexes import (
     fail_index,
     finish_index,
     get_index,
+    record_build_stats,
 )
 from groundwork.retrieval.pgvector_store import PgVectorStore
 from groundwork.retrieval.sparse import FixedSparse, build_sparse
@@ -84,7 +81,6 @@ EVAL_DIR = Path(__file__).parent
 MATRIX = EVAL_DIR / "chunking_matrix.yaml"
 RECORDS = EVAL_DIR / "chunking_runs" / "lab.jsonl"
 REPORT = EVAL_DIR / "chunking_results.md"
-DEFAULT_EMBEDDER = "BAAI/bge-small-en-v1.5"
 # Success@k at the answer's depth, the app's top_k.
 TOP_K = 6
 
@@ -95,8 +91,11 @@ TOP_K = 6
 class EmbedderChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    provider: Literal["fastembed", "sentence_transformers"] = "fastembed"
-    model: str = DEFAULT_EMBEDDER
+    # The app's embedder unless the configuration names another.
+    provider: Literal["fastembed", "sentence_transformers"] = Field(
+        default_factory=lambda: Settings().embedding_provider
+    )
+    model: str = Field(default_factory=lambda: Settings().embedding_model)
 
 
 class LabConfig(BaseModel):
@@ -388,11 +387,9 @@ class Lab:
         return {"corpora_version": self.version or "", "collections": dict(built)}
 
     async def _save(self, index_id: int, built: Mapping[str, Record]) -> None:
-        async with self.pool.connection() as connection:
-            await connection.execute(
-                "UPDATE indexes SET build_stats = %s WHERE id = %s",
-                (Jsonb({**sum_stats(built.values()), "lab": self._lab(built)}), index_id),
-            )
+        await record_build_stats(
+            self.pool, index_id, {**sum_stats(built.values()), "lab": self._lab(built)}
+        )
 
     def retriever(
         self,
@@ -700,15 +697,17 @@ def gate_thresholds(answerable: Sequence[float], off_topic: Sequence[float]) -> 
     return [round(low + i * 0.05, 2) for i in range(steps + 1)]
 
 
-def _f(value: float) -> str:
+def _two_places(value: float) -> str:
     return f"{value:.2f}"
 
 
 def _scores_cells(scores: Scores) -> str:
-    return f"{_f(scores.success[1])} | {_f(scores.success[TOP_K])} | {scores.mrr:.3f}"
+    s1, s6 = _two_places(scores.success[1]), _two_places(scores.success[TOP_K])
+    return f"{s1} | {s6} | {scores.mrr:.3f}"
 
 
-def _int(value: Any) -> str:
+def _thousands(value: Any) -> str:
+    """A count with thousands separators; 0 when missing."""
     return f"{int(value):,}" if value else "0"
 
 
@@ -729,15 +728,25 @@ def _model(record: Record) -> str:
     return str(record["embedder"]["model"]).rsplit("/", 1)[-1]
 
 
+def _partial(record: Record) -> bool:
+    """The build stopped: the index holds only the collections built before it did."""
+    return bool(record["stopped"])
+
+
 def _status(record: Record) -> str:
-    if record["stopped"]:
-        return "stopped"
+    if _partial(record):
+        return "partial" if record.get("build") else "stopped"
     return "reused" if record["reused"] else "built"
+
+
+def _label(name: str, record: Record) -> str:
+    return f"{name} (partial)" if _partial(record) else name
 
 
 def headline_table(matrix: Matrix, configs: Mapping[str, Record]) -> str:
     """Per collection: the baseline, and the configuration with the best re-ranked MRR (then
-    S@6) embedded by the baseline's model."""
+    S@6) embedded by the baseline's model. A partial build is never the best: its scores are
+    in the collection tables, marked partial."""
     baseline = configs.get(matrix.baseline.name)
     lines = [
         "| Collection | Questions | Baseline S@1 | S@6 | MRR | Best configuration | S@1 | S@6 "
@@ -749,7 +758,7 @@ def headline_table(matrix: Matrix, configs: Mapping[str, Record]) -> str:
         candidates = []
         for name, record in configs.items():
             ranks = (record.get("ranks") or {}).get(collection)
-            if ranks and record["embedder"] == model:
+            if ranks and record["embedder"] == model and not _partial(record):
                 scores = collection_scores(ranks["reranked"])
                 key = (scores.mrr, scores.success[TOP_K], name == matrix.baseline.name)
                 candidates.append((key, name, scores))
@@ -785,11 +794,13 @@ def cost_table(configs: Mapping[str, Record]) -> str:
         lines.append(
             f"| {name} | {_describe_chunker(record)} | {record['contextualizer']} "
             f"| {_model(record)} | {', '.join(record['collections'])} | {_status(record)} "
-            f"| {_int(total.get('documents'))} | {_int(total.get('chunks'))} "
+            f"| {_thousands(total.get('documents'))} | {_thousands(total.get('chunks'))} "
             f"| {total.get('seconds', 0):.0f} | {total.get('embedding_seconds', 0):.0f} "
-            f"| {_int(chunking.get('sentences_embedded'))} | {_int(context.get('llm_calls'))} "
-            f"| {_int(context.get('cache_hits'))} | {_int(context.get('input_tokens'))} "
-            f"| {_int(context.get('output_tokens'))} | ${context.get('cost_usd', 0.0):.4f} |"
+            f"| {_thousands(chunking.get('sentences_embedded'))} "
+            f"| {_thousands(context.get('llm_calls'))} "
+            f"| {_thousands(context.get('cache_hits'))} "
+            f"| {_thousands(context.get('input_tokens'))} "
+            f"| {_thousands(context.get('output_tokens'))} | ${context.get('cost_usd', 0.0):.4f} |"
         )
     return "\n".join(lines)
 
@@ -803,13 +814,15 @@ def collection_table(collection: str, configs: Mapping[str, Record]) -> str:
         ranks = (record.get("ranks") or {}).get(collection)
         if not ranks:
             continue
-        chunks = _int(record["build"].get(collection, {}).get("chunks"))
+        chunks = _thousands(record["build"].get(collection, {}).get("chunks"))
         for mode in MODES:
             s = collection_scores(ranks[mode])
             lines.append(
-                f"| {name} | {chunks} | {mode} | {_f(s.success[1])} | {_f(s.success[3])} "
-                f"| {_f(s.success[6])} | {_f(s.success[10])} | {_f(s.recall[6])} "
-                f"| {_f(s.recall[20])} | {s.mrr:.3f} |"
+                f"| {_label(name, record)} | {chunks} | {mode} "
+                f"| {_two_places(s.success[1])} | {_two_places(s.success[3])} "
+                f"| {_two_places(s.success[6])} | {_two_places(s.success[10])} "
+                f"| {_two_places(s.recall[6])} "
+                f"| {_two_places(s.recall[20])} | {s.mrr:.3f} |"
             )
     return "\n".join(lines)
 
@@ -856,7 +869,7 @@ def embedder_section(
         model = record["embedder"]["model"]
         lines.append(
             f"| {record['name']} | `{model}` | {record.get('dimension', '-')} "
-            f"| {_int(total.get('chunks'))} | {total.get('seconds', 0):.0f} "
+            f"| {_thousands(total.get('chunks'))} | {total.get('seconds', 0):.0f} "
             f"| {total.get('embedding_seconds', 0):.0f} "
             f"| {record['latency_ms'].get('dense', '-')} "
             f"| {record['latency_ms'].get('reranked', '-')} "
@@ -886,7 +899,7 @@ def embedder_section(
             ranks = (record.get("ranks") or {}).get(c)
             if ranks:
                 s = collection_scores(ranks["reranked"])
-                cells.append(f"{_f(s.success[TOP_K])} / {s.mrr:.3f}")
+                cells.append(f"{_two_places(s.success[TOP_K])} / {s.mrr:.3f}")
             else:
                 cells.append("-")
         scores.append(f"| {record['name']} | " + " | ".join(cells) + " |")
@@ -908,7 +921,11 @@ def render_report(matrix: Matrix, records: Sequence[Record], version: str | None
     }
     sweeps = [r for key, r in newest.items() if key[0] == "sweep"]
     environment = newest.get(("env", "footprint"))
-    stopped = [f"- **{name}**: {r['stopped']}" for name, r in configs.items() if r["stopped"]]
+    stopped = [
+        f"- **{name}** ({_status(r)}: {', '.join(r['build']) or 'nothing'} built): {r['stopped']}"
+        for name, r in configs.items()
+        if _partial(r)
+    ]
     resolved = [
         f"- **{c.name}** took its chunking from the best of {', '.join(c.best_of)}: "
         f"{_describe_chunker(configs[c.name])}."
@@ -925,7 +942,8 @@ def render_report(matrix: Matrix, records: Sequence[Record], version: str | None
         "scored the same way as one measured on all four. Restricted questions are left out, as "
         f"in the CI gate. S@k, Recall@k and MRR (to rank {MRR_DEPTH}) as in eval/results.md. "
         "The best configuration of a collection is the one with the highest re-ranked MRR, then "
-        "S@6.",
+        "S@6, of those built in full: a build that stopped is marked partial and scored only on "
+        "the collections it finished.",
         "## Headline",
         "Re-ranked (the full pipeline), against the 400/header baseline.\n\n"
         + headline_table(matrix, configs),
@@ -972,10 +990,26 @@ def render_report(matrix: Matrix, records: Sequence[Record], version: str | None
 # The embedder comparison's install footprint
 
 
+def _canonical(name: str) -> str:
+    """A distribution's name as the package index compares them (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _required(line: str) -> str | None:
+    """The distribution a `Requires-Dist` line names, or None when only an extra needs it.
+    Other markers (platform, Python version) are kept: a distribution they leave out is not
+    installed, and `_closure` skips it."""
+    requirement, _, marker = line.partition(";")
+    if "extra" in marker:
+        return None
+    name = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    return _canonical(name.group(1)) if name else None
+
+
 def _closure(names: Iterable[str]) -> set[str]:
     """The installed distributions these need, themselves included, without optional extras."""
     seen: set[str] = set()
-    pending = [canonicalize_name(name) for name in names]
+    pending = [_canonical(name) for name in names]
     while pending:
         name = pending.pop()
         if name in seen:
@@ -985,10 +1019,7 @@ def _closure(names: Iterable[str]) -> set[str]:
         except metadata.PackageNotFoundError:
             continue
         seen.add(name)
-        for line in distribution.requires or []:
-            requirement = Requirement(line)
-            if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
-                pending.append(canonicalize_name(requirement.name))
+        pending += [r for line in distribution.requires or [] if (r := _required(line))]
     return seen
 
 
@@ -1001,34 +1032,43 @@ def _installed_size(name: str) -> int:
     return sum(file.size or 0 for file in files)
 
 
-def _model_size(model: str, cache_dirs: Sequence[Path]) -> int | None:
-    """The model's files in a Hugging Face style cache, matched by its name."""
+def model_caches() -> list[Path]:
+    """Where fastembed and sentence-transformers keep downloaded models: fastembed's cache, and
+    the Hugging Face hub cache (HF_HUB_CACHE, else HF_HOME/hub, else ~/.cache/huggingface/hub)."""
+    hf_home = Path(os.getenv("HF_HOME", Path.home() / ".cache" / "huggingface"))
+    return [
+        Path(os.getenv("FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache")),
+        Path(os.getenv("HF_HUB_CACHE", hf_home / "hub")),
+    ]
+
+
+def model_size(model: str, cache_dirs: Sequence[Path]) -> int | None:
+    """Bytes of the model's files in a Hugging Face style cache (`models--<org>--<name>...`),
+    matched by its name. Symlinks into `blobs/` are not counted twice."""
     wanted = model.rsplit("/", 1)[-1].lower()
     for cache_dir in cache_dirs:
-        if not cache_dir.exists():
+        if not cache_dir.is_dir():
             continue
-        for repo in scan_cache_dir(cache_dir).repos:
-            if repo.repo_id.rsplit("/", 1)[-1].lower().startswith(wanted):
-                return repo.size_on_disk
+        for repo in sorted(cache_dir.glob("models--*")):
+            if repo.name.split("--")[-1].lower().startswith(wanted):
+                files = (path for path in repo.rglob("*") if not path.is_symlink())
+                return sum(path.stat().st_size for path in files if path.is_file())
     return None
 
 
-def footprint(models: Sequence[str]) -> Record:
+def footprint(models: Sequence[str], app_model: str) -> Record:
     """What each embedder adds to the API image, estimated from this machine: the model's files
-    and, for one that needs the sentence-transformers extra, the packages the extra adds. Builds
-    no image."""
+    and, for any but the app's model (`app_model`, served by fastembed), the packages the
+    sentence-transformers extra adds. Builds no image."""
     base = _closure(["groundwork"])
     extra = _closure(["sentence-transformers", "torch"]) - base
     extra_size = sum(_installed_size(name) for name in extra)
-    caches = [
-        Path(os.getenv("FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache")),
-        Path(HF_HUB_CACHE),
-    ]
+    caches = model_caches()
     sizes: dict[str, str] = {}
     for model in models:
-        size = _model_size(model, caches)
+        size = model_size(model, caches)
         text = f"model {_megabytes(size)}" if size is not None else "model not cached"
-        if model != DEFAULT_EMBEDDER:
+        if model != app_model:
             text += f" + {_megabytes(extra_size)} of packages"
         sizes[model] = text
     biggest = sorted(extra, key=_installed_size, reverse=True)[:3]
@@ -1125,7 +1165,9 @@ def main() -> None:
             collections=set(args.collections.split(",")) if args.collections else None,
             sweeps=not args.no_sweeps,
             keep=not args.drop,
-            environment=footprint(models) if measuring_embedders and not args.heldout else None,
+            environment=footprint(models, settings.embedding_model)
+            if measuring_embedders and not args.heldout
+            else None,
             heldout=args.heldout,
         )
     )

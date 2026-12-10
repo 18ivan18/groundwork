@@ -2,7 +2,7 @@
 
 Corpora version: `corpora-v1`.
 
-Written by `uv run python eval/run_chunking_lab.py` from eval/chunking_matrix.yaml; the measurements are in eval/chunking_runs/lab.jsonl. Each configuration is its own index in the eval database. Every question is searched within its own collection (as the answer eval does) and as its own user, so a configuration measured on fewer collections is scored the same way as one measured on all four. Restricted questions are left out, as in the CI gate. S@k, Recall@k and MRR (to rank 10) as in eval/results.md. The best configuration of a collection is the one with the highest re-ranked MRR, then S@6.
+Written by `uv run python eval/run_chunking_lab.py` from eval/chunking_matrix.yaml; the measurements are in eval/chunking_runs/lab.jsonl. Each configuration is its own index in the eval database. Every question is searched within its own collection (as the answer eval does) and as its own user, so a configuration measured on fewer collections is scored the same way as one measured on all four. Restricted questions are left out, as in the CI gate. S@k, Recall@k and MRR (to rank 10) as in eval/results.md. The best configuration of a collection is the one with the highest re-ranked MRR, then S@6, of those built in full: a build that stopped is marked partial and scored only on the collections it finished.
 
 ## Headline
 
@@ -12,7 +12,7 @@ Re-ranked (the full pipeline), against the 400/header baseline.
 |---|---|---|---|---|---|---|---|---|
 | books | 13 | 0.38 | 0.54 | 0.484 | window-400-header | 0.38 | 0.54 | 0.484 |
 | engineering | 27 | 0.70 | 0.96 | 0.820 | semantic-p95-b1-header | 0.70 | 1.00 | 0.822 |
-| northwind | 23 | 0.96 | 1.00 | 0.978 | window-320-header+llm | 1.00 | 1.00 | 1.000 |
+| northwind | 23 | 0.96 | 1.00 | 0.978 | semantic-p90-b1-header | 1.00 | 1.00 | 1.000 |
 | sec-10k | 45 | 0.62 | 0.87 | 0.724 | window-400-header | 0.62 | 0.87 | 0.724 |
 
 ## Ingest cost
@@ -28,14 +28,14 @@ Build seconds include chunking, contexts and embedding. *Sentences embedded* is 
 | semantic-p90-b1-header | semantic p90 buffer 1 64-320 | header | bge-small-en-v1.5 | books, engineering, northwind, sec-10k | built | 205 | 6,510 | 1168 | 280 | 41,583 | 0 | 0 | 0 | 0 | $0.0000 |
 | semantic-p95-b0-header | semantic p95 buffer 0 64-320 | header | bge-small-en-v1.5 | books, engineering, northwind, sec-10k | built | 205 | 5,971 | 760 | 261 | 41,583 | 0 | 0 | 0 | 0 | $0.0000 |
 | semantic-p95-b1-header | semantic p95 buffer 1 64-320 | header | bge-small-en-v1.5 | books, engineering, northwind, sec-10k | built | 205 | 5,991 | 1148 | 260 | 41,583 | 0 | 0 | 0 | 0 | $0.0000 |
-| window-320-header+llm | window 320/60 | header+llm | bge-small-en-v1.5 | northwind, engineering | stopped | 31 | 132 | 724 | 3 | 0 | 132 | 0 | 67,767 | 35,847 | $0.0296 |
-| semantic-best-header+llm | semantic p95 buffer 1 64-320 | header+llm | bge-small-en-v1.5 | northwind, engineering | stopped | 31 | 133 | 12 | 2 | 478 | 2 | 131 | 951 | 478 | $0.0004 |
+| window-320-header+llm | window 320/60 | header+llm | bge-small-en-v1.5 | northwind, engineering | partial | 31 | 132 | 724 | 3 | 0 | 132 | 0 | 67,767 | 35,847 | $0.0296 |
+| semantic-best-header+llm | semantic p95 buffer 1 64-320 | header+llm | bge-small-en-v1.5 | northwind, engineering | partial | 31 | 133 | 12 | 2 | 478 | 2 | 131 | 951 | 478 | $0.0004 |
 | window-400-header-qwen3-0.6b | window 400/60 | header | Qwen3-Embedding-0.6B | books, engineering, northwind, sec-10k | built | 205 | 4,813 | 1142 | 1119 | 0 | 0 | 0 | 0 | 0 | $0.0000 |
 
 Stopped:
 
-- **window-320-header+llm**: The build failed: engineering/architecture-cgroups: LLMError in openai_compatible.py, _finish
-- **semantic-best-header+llm**: Stopped by a rate limit, retry after 21s: engineering/architecture-cgroups: RateLimitError in openai_compatible.py, _raise
+- **window-320-header+llm** (partial: northwind built): The build failed: engineering/architecture-cgroups: LLMError in openai_compatible.py, _finish
+- **semantic-best-header+llm** (partial: northwind built): Stopped by a rate limit, retry after 21s: engineering/architecture-cgroups: RateLimitError in openai_compatible.py, _raise
 
 - **semantic-best-header+llm** took its chunking from the best of semantic-p90-b0-header, semantic-p90-b1-header, semantic-p95-b0-header, semantic-p95-b1-header: semantic p95 buffer 1 64-320.
 
@@ -124,12 +124,12 @@ Stopped:
 | semantic-p95-b1-header | 133 | dense | 0.74 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 0.855 |
 | semantic-p95-b1-header | 133 | hybrid | 0.78 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.877 |
 | semantic-p95-b1-header | 133 | reranked | 0.96 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 0.978 |
-| window-320-header+llm | 132 | dense | 0.91 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.949 |
-| window-320-header+llm | 132 | hybrid | 0.87 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.935 |
-| window-320-header+llm | 132 | reranked | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 1.000 |
-| semantic-best-header+llm | 133 | dense | 0.91 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.949 |
-| semantic-best-header+llm | 133 | hybrid | 0.87 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.935 |
-| semantic-best-header+llm | 133 | reranked | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 1.000 |
+| window-320-header+llm (partial) | 132 | dense | 0.91 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.949 |
+| window-320-header+llm (partial) | 132 | hybrid | 0.87 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.935 |
+| window-320-header+llm (partial) | 132 | reranked | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 1.000 |
+| semantic-best-header+llm (partial) | 133 | dense | 0.91 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.949 |
+| semantic-best-header+llm (partial) | 133 | hybrid | 0.87 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.935 |
+| semantic-best-header+llm (partial) | 133 | reranked | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 1.000 |
 | window-400-header-qwen3-0.6b | 132 | dense | 0.96 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 0.978 |
 | window-400-header-qwen3-0.6b | 132 | hybrid | 0.91 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.949 |
 | window-400-header-qwen3-0.6b | 132 | reranked | 0.96 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | 0.978 |

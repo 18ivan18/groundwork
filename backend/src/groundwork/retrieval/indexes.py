@@ -247,6 +247,16 @@ async def finish_index(pool: Pool, index_id: int, build_stats: Mapping[str, Any]
         )
 
 
+async def record_build_stats(pool: Pool, index_id: int, build_stats: Mapping[str, Any]) -> None:
+    """Record what a build has taken so far, its status unchanged: for a build in parts, such as
+    the chunking lab's one collection at a time."""
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE indexes SET build_stats = %s WHERE id = %s",
+            (Jsonb(dict(build_stats)), index_id),
+        )
+
+
 async def fail_index(pool: Pool, index_id: int, error: str) -> None:
     """Record a build that failed. The active index never fails: its row is left alone."""
     async with pool.connection() as connection:

@@ -26,6 +26,7 @@ from groundwork.retrieval.indexes import (
     list_indexes,
     mark_unpublished,
     model_slug,
+    record_build_stats,
     retire_index,
     window_spec,
 )
@@ -203,6 +204,19 @@ async def test_a_finished_build_records_its_stats_and_is_ready(pool: Pool) -> No
         None,
     )
     assert not ready.is_active
+
+
+async def test_build_stats_recorded_midway_leave_the_status_alone(pool: Pool) -> None:
+    index = await ensure_index(pool, SPEC)
+
+    await record_build_stats(pool, index.id, {"chunks": 3, "lab": {"collections": {}}})
+
+    building = await get_index(pool, "test")
+    assert building is not None
+    assert (building.status, building.build_stats) == (
+        "building",
+        {"chunks": 3, "lab": {"collections": {}}},
+    )
 
 
 async def test_listing_counts_each_index_s_chunks_and_documents(pool: Pool) -> None:
