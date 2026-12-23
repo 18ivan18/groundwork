@@ -58,3 +58,23 @@ _Avoid_: tuning, validation
 **Failure label**:
 The one cause a person gives a wrong answer, from a fixed list. A computed suggestion is not a label.
 _Avoid_: error type, tag
+
+**Agent**:
+The loop that answers a question in several steps by calling tools.
+_Avoid_: assistant, bot
+
+**Step**:
+One model call of the agent and the tool calls it asked for, which run at the same time.
+_Avoid_: turn, iteration
+
+**Route**:
+The choice between plain RAG and the agent for one question, with its reason.
+_Avoid_: mode, classification
+
+**Evidence**:
+The numbered passages the agent's tools returned in one run; its answer may cite only these.
+_Avoid_: context, results
+
+**Ticket draft**:
+A ticket the agent has written and nobody has approved. It is not a ticket.
+_Avoid_: pending ticket
