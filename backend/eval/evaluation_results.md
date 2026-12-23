@@ -27,6 +27,9 @@ The suggestion is computed from the evidence patterns and the judge; it can't te
 | m04: Does Microsoft return cash to shareholders through dividends? | single | wrong answer | generation error | *not labelled* |
 | n04: What did NVIDIA buy from its former graphics rival? | single | refused (model) | retrieval miss | *not labelled* |
 | n06: What interest rate do NVIDIA's convertible notes pay? | single | answered | bad citation | *not labelled* |
+| a21: How many full-time equivalent employees did Apple have at the end of fiscal 2026? | single | answered | unfaithful claim | *not labelled* |
+| a24: What was Apple's effective tax rate in 2026? | single | answered | unfaithful claim | *not labelled* |
+| a26: Where are Apple's manufacturing partners located? | single | answered | unfaithful claim | *not labelled* |
 | m21: How many people did Microsoft employ at the end of fiscal 2026? | single | refused (model) | retrieval miss | *not labelled* |
 | m25: What was Microsoft's net income in fiscal 2026? | single | refused (model) | retrieval miss | *not labelled* |
 | m28: What cash dividends per share did Microsoft declare in fiscal 2026? | single | answered | bad citation | *not labelled* |
@@ -35,7 +38,7 @@ The suggestion is computed from the evidence patterns and the judge; it can't te
 
 ## Faithfulness
 
-11 claims of 4 answers judged. The numbers are held back until the judge is calibrated (below).
+130 claims of 49 answers judged. The numbers are held back until the judge is calibrated (below).
 
 ## Judge calibration
 

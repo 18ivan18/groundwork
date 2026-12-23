@@ -10,8 +10,8 @@
  "questions": 126,
  "correct": 55,
  "cost_usd": 0.06185392,
- "judged_answers": 4,
- "judged_claims": 11,
+ "judged_answers": 49,
+ "judged_claims": 130,
  "calibrated": false,
  "faithfulness": null,
  "citation_precision": null,
@@ -412,8 +412,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
-   "suggested_failure": null,
+   "unfaithful_claims": 1,
+   "suggested_failure": "unfaithful_claim",
    "cost_usd": 0.0010652699999999999
   },
   {
@@ -460,8 +460,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
-   "suggested_failure": null,
+   "unfaithful_claims": 2,
+   "suggested_failure": "unfaithful_claim",
    "cost_usd": 0.0009701
   },
   {
@@ -492,8 +492,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
-   "suggested_failure": null,
+   "unfaithful_claims": 2,
+   "suggested_failure": "unfaithful_claim",
    "cost_usd": 0.0011321200000000001
   },
   {
@@ -723,7 +723,7 @@
     "22 ?(?:%|percent)",
     "14 ?(?:%|percent)"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": 1,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.00122838
   },
