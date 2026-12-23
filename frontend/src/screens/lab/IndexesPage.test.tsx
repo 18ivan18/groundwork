@@ -94,6 +94,16 @@ describe("Lab indexes screen", () => {
     expect(failed.getByText("Context does not fit the embedder's 512 tokens.")).toBeTruthy();
   });
 
+  it("offers a rebuild, not activation, for an index that lacks documents", async () => {
+    labApi([ACTIVE, { ...LLM, missing_documents: 2 }]);
+    await renderApp("/lab/indexes", { user: "admin" });
+
+    const behind = within(await row("window-320-header+llm"));
+    expect(behind.getByText("Lacks 2 documents added since it was built")).toBeTruthy();
+    expect(behind.getByRole("button", { name: "Rebuild window-320-header+llm" })).toBeTruthy();
+    expect(behind.queryByRole("button", { name: /Make .* active/ })).toBeNull();
+  });
+
   it("asks before making an index active, naming both, then activates it", async () => {
     let indexes = [ACTIVE, LLM];
     const fetchMock = labApi(() => indexes, {

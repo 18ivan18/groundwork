@@ -52,7 +52,17 @@ function StatusCell({ index }: { index: LabIndex }) {
         </div>
       );
     case "ready":
-      return <span className={BADGE_NEUTRAL}>Ready</span>;
+      return (
+        <div className="flex flex-col items-start gap-1">
+          <span className={BADGE_NEUTRAL}>Ready</span>
+          {index.missing_documents > 0 && (
+            <span className="max-w-[280px] text-xs text-muted-foreground">
+              Lacks {index.missing_documents}{" "}
+              {index.missing_documents === 1 ? "document" : "documents"} added since it was built
+            </span>
+          )}
+        </div>
+      );
     case "retired":
       return <span className={BADGE_NEUTRAL}>Retired</span>;
   }
@@ -68,6 +78,8 @@ function Actions({
   onAction: (action: PendingAction) => void;
 }) {
   const ready = index.status === "ready" && !index.is_active;
+  // The server refuses to activate an index that lacks documents: it is rebuilt instead.
+  const behind = ready && index.missing_documents > 0;
   const comparable = index.is_active || index.status === "ready";
   const compareSearch =
     active && active.id !== index.id ? { a: active.id, b: index.id } : { a: index.id };
@@ -85,14 +97,16 @@ function Actions({
       )}
       {ready && (
         <>
-          <button
-            type="button"
-            className={SMALL_BUTTON}
-            aria-label={`Make ${index.name} active`}
-            onClick={() => onAction({ kind: "activate", index })}
-          >
-            Make active
-          </button>
+          {!behind && (
+            <button
+              type="button"
+              className={SMALL_BUTTON}
+              aria-label={`Make ${index.name} active`}
+              onClick={() => onAction({ kind: "activate", index })}
+            >
+              Make active
+            </button>
+          )}
           <button
             type="button"
             className={SMALL_BUTTON}
@@ -108,7 +122,7 @@ function Actions({
           View job
         </Link>
       )}
-      {index.status === "failed" && !index.is_active && (
+      {(behind || (index.status === "failed" && !index.is_active)) && (
         <button
           type="button"
           className={SMALL_BUTTON}

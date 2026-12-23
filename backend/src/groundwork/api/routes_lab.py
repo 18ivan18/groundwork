@@ -119,6 +119,7 @@ def index_response(listing: IndexListing, job_id: str | None) -> IndexResponse:
         generation=index.generation,
         chunks=listing.chunks,
         documents=listing.documents,
+        missing_documents=listing.missing_documents,
         created_at=listing.created_at,
         error=index.error,
         build=build_of(index.build_stats),
@@ -193,8 +194,8 @@ def _checked(request: CreateIndexRequest, embedder: Embedder) -> CreateIndexRequ
     description=(
         "Creates the index, embedded with the configured model, and queues a `build_index` job "
         "that fills it; follow it with the job's `job_id`. The same spec again returns the same "
-        "index, and queues its build again only if it failed or its last build job stopped "
-        "(its worker died, it failed or it was cancelled)."
+        "index, and queues its build again only if it failed, its last build job stopped (its "
+        "worker died, it failed or it was cancelled), or it lacks documents added since."
     ),
     responses={
         409: {"model": ErrorResponse, "description": "The name is taken by another spec."},
@@ -232,7 +233,8 @@ async def create_index(body: CreateIndexRequest, lab: LabDep, admin: AdminUser) 
     summary="Make an index the one the app searches",
     description=(
         "Every API worker and the ingest worker move to it from their next request or job. "
-        "Only a ready index embedded with the configured model can be activated."
+        "Only a ready index embedded with the configured model, holding every document the "
+        "active one does, can be activated, and not while an upload is being indexed."
     ),
     responses=NOT_FOUND | CONFLICT,
 )

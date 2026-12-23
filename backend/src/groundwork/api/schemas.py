@@ -574,6 +574,9 @@ class IndexResponse(BaseModel):
     generation: int = Field(description="Moves each time the index's chunks are published.")
     chunks: int = Field(description="Chunks the index holds.")
     documents: int = Field(description="Documents the index holds chunks of.")
+    missing_documents: int = Field(
+        description="Documents the active index holds and this one lacks. Rebuild it to add them."
+    )
     created_at: datetime = Field(description="When the index was created.")
     error: str | None = Field(description="Why the build failed; null unless it did.")
     build: IndexBuild = Field(description="What building the index took.")

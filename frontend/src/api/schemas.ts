@@ -244,6 +244,8 @@ export const LabIndexSchema = z.object({
   generation: z.number(),
   chunks: z.number(),
   documents: z.number(),
+  /** Documents the active index holds and this one lacks: rebuild it to add them. */
+  missing_documents: z.number(),
   created_at: z.string(),
   /** Why a build failed. */
   error: z.string().nullable(),

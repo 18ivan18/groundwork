@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from groundwork.config import Settings
 from groundwork.db.pool import Pool
 from groundwork.domain.models import Chunk, DocumentMeta
+from groundwork.ingestion.jobs import INGEST_DOCUMENT
 from groundwork.ingestion.pg_jobs import PgJobQueue
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.indexes import (
@@ -132,6 +133,7 @@ async def test_indexes_are_listed_with_their_counts_and_build(
         "generation": 1,
         "chunks": 2,
         "documents": 1,
+        "missing_documents": 0,
         "created_at": None,
         "error": None,
         "build": {
@@ -145,6 +147,7 @@ async def test_indexes_are_listed_with_their_counts_and_build(
     }
     assert by_name["window-200"]["build"]["seconds"] == 3.5
     assert by_name["window-200"]["is_active"] is False
+    assert by_name["window-200"]["missing_documents"] == 1
 
 
 async def test_the_build_shows_what_chunking_and_context_cost(
@@ -381,6 +384,62 @@ async def test_activating_a_ready_index_moves_the_app_to_it(settings: Settings, 
     assert health["active_index"] == "window-200"
     previous = await get_index_by_id(pool, active.id)
     assert previous is not None and not previous.is_active
+
+
+async def test_an_index_that_lacks_documents_is_not_activated_but_rebuilt(
+    settings: Settings, pool: Pool
+) -> None:
+    """Uploads go to the active index only: activating one built before them would take them out
+    of search and the library."""
+    active, other = await active_and_other(pool, settings)
+    await add(PgVectorStore(pool, active), "uploaded since", ["Pay day is the 25th."])
+
+    async with api_worker(settings) as client:
+        refused = await client.post(f"/api/lab/indexes/{other.id}/activate")
+        rebuilt = await client.post(
+            "/api/lab/indexes",
+            json={
+                "chunker": other.spec.chunker,
+                "chunker_params": dict(other.spec.chunker_params),
+                "name": other.name,
+            },
+        )
+        health = (await client.get("/api/health")).json()
+
+    assert refused.status_code == 409
+    assert "lacks 1 of the active index's documents" in refused.json()["detail"]
+    assert health["active_index"] == active.name
+    assert (rebuilt.json()["id"], rebuilt.json()["status"]) == (other.id, "building")
+    assert len(await build_jobs(pool, other.id)) == 1
+
+
+async def test_a_document_the_build_skipped_does_not_hold_an_index_back(
+    settings: Settings, pool: Pool
+) -> None:
+    active, other = await active_and_other(pool, settings)
+    doc_id = await add(PgVectorStore(pool, active), "its file is gone", ["Pay day."])
+    await finish_index(pool, other.id, {"skipped_ids": [doc_id]})
+
+    async with api_worker(settings) as client:
+        response = await client.post(f"/api/lab/indexes/{other.id}/activate")
+
+    assert response.status_code == 200
+
+
+async def test_an_index_is_not_activated_while_an_upload_is_indexed(
+    settings: Settings, pool: Pool
+) -> None:
+    """The upload is being written to the index active when its job started."""
+    _, other = await active_and_other(pool, settings)
+    queue = PgJobQueue(pool)
+    await queue.enqueue(INGEST_DOCUMENT, {}, owner_id=None)
+    assert await queue.claim("worker") is not None
+
+    async with api_worker(settings) as client:
+        response = await client.post(f"/api/lab/indexes/{other.id}/activate")
+
+    assert response.status_code == 409
+    assert "An upload is being indexed" in response.json()["detail"]
 
 
 async def test_an_index_of_another_embedder_cannot_be_activated(

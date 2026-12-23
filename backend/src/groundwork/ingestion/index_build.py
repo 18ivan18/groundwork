@@ -102,6 +102,8 @@ class BuildStats:
     chunks: int = 0
     # Documents with no stored file, a changed one, or too little text.
     skipped: int = 0
+    # The stored ones among them: the index is not behind for lacking these (`indexes._missing`).
+    skipped_ids: tuple[str, ...] = ()
     seconds: float = 0.0
     embedding_seconds: float = 0.0
     chunking: ChunkingCost = field(default_factory=ChunkingCost)
@@ -124,6 +126,7 @@ async def build_index(
     A source whose file is gone, changed or holds too little text is skipped."""
     started = time.perf_counter()
     documents = chunks = skipped = 0
+    skipped_ids: list[str] = []
     embedding_seconds = 0.0
     if on_progress:
         await on_progress(0, len(sources))
@@ -139,6 +142,8 @@ async def build_index(
             raise BuildFailed(f"{source.name}: {describe_error(error)}") from error
         if stored is None:
             skipped += 1
+            if source.doc_id is not None:
+                skipped_ids.append(source.doc_id)
         else:
             documents += 1
             chunks += stored[0]
@@ -150,6 +155,7 @@ async def build_index(
         documents=documents,
         chunks=chunks,
         skipped=skipped,
+        skipped_ids=tuple(skipped_ids),
         seconds=time.perf_counter() - started,
         embedding_seconds=embedding_seconds,
         chunking=pipeline.chunker.cost,

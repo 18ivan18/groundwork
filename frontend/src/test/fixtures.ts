@@ -185,6 +185,7 @@ export function makeLabIndex(overrides: Partial<LabIndex> = {}): LabIndex {
     generation: 1,
     chunks: 9870,
     documents: 120,
+    missing_documents: 0,
     created_at: "2026-11-02T09:30:00Z",
     error: null,
     build: {

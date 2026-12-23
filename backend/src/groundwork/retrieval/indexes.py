@@ -202,6 +202,8 @@ class IndexListing:
     index: IndexInfo
     chunks: int
     documents: int
+    # Documents the active index holds and this one doesn't: see `_missing`.
+    missing_documents: int
 
     @property
     def created_at(self) -> datetime:
@@ -210,14 +212,30 @@ class IndexListing:
         return self.index.created_at
 
 
+def _missing(index: str) -> str:
+    """How many documents the active index holds and `index` (an `indexes` row in scope) does not.
+
+    Uploads and corpus syncs write to the active index only, so an index built before them lacks
+    them. Documents its own build skipped (too little text, no stored file) don't count: a
+    rebuild would skip them again."""
+    return (
+        f"(SELECT count(DISTINCT held.document_id) FROM chunks held "
+        f"JOIN indexes active ON active.id = held.index_id AND active.is_active "
+        f"WHERE NOT EXISTS (SELECT 1 FROM chunks own "
+        f"WHERE own.index_id = {index}.id AND own.document_id = held.document_id) "
+        f"AND NOT coalesce({index}.build_stats->'skipped_ids', '[]') ? held.document_id::text)"
+    )
+
+
 _LISTING = (
-    "SELECT {columns}, count(c.id), count(DISTINCT c.document_id) FROM indexes i "
+    f"SELECT {{columns}}, count(c.id), count(DISTINCT c.document_id), {_missing('i')} "
+    "FROM indexes i "
     "LEFT JOIN chunks c ON c.index_id = i.id {where} GROUP BY i.id ORDER BY i.id"
 ).replace("{columns}", ", ".join(f"i.{column.strip()}" for column in _COLUMNS.split(",")))
 
 
 def _listing(row: TupleRow) -> IndexListing:
-    return IndexListing(_from_row(row[:-2]), int(row[-2]), int(row[-1]))
+    return IndexListing(_from_row(row[:-3]), int(row[-3]), int(row[-2]), int(row[-1]))
 
 
 async def list_indexes(pool: Pool) -> list[IndexListing]:
@@ -328,19 +346,20 @@ async def activate(pool: Pool, index_id: int, *, embedder_model: str | None = No
     """Make this the index the app searches, and mark it ready.
 
     With `embedder_model` the activation is checked, as the lab's is: the index must be ready (or
-    active already) and embedded with that model, or IndexStateError is raised and nothing
-    changes. Scripts that build an index and activate it at once leave it out."""
+    active already), embedded with that model and hold every document the active one does, with no
+    upload being written to the active one, or IndexStateError is raised and nothing changes.
+    Scripts that build an index and activate it at once leave it out."""
     async with pool.connection() as connection, connection.transaction():
         if embedder_model is not None:
             cursor = await connection.execute(
-                "SELECT status, is_active, embedder_model, name FROM indexes WHERE id = %s "
-                "FOR UPDATE",
+                f"SELECT status, is_active, embedder_model, name, {_missing('indexes')} "
+                f"FROM indexes WHERE id = %s FOR UPDATE",
                 (index_id,),
             )
             row = await cursor.fetchone()
             if row is None:
                 raise LookupError(f"No index {index_id}")
-            status, is_active, model, name = row
+            status, is_active, model, name, missing = row
             if model != embedder_model:
                 raise IndexStateError(
                     f"Index {name} was embedded with {model}; the app embeds questions with "
@@ -348,6 +367,20 @@ async def activate(pool: Pool, index_id: int, *, embedder_model: str | None = No
                 )
             if status != "ready" and not is_active:
                 raise IndexStateError(f"Index {name} is {status}, not ready.")
+            if missing:
+                raise IndexStateError(
+                    f"Index {name} lacks {missing} of the active index's documents, added since "
+                    f"it was built. Rebuild it first."
+                )
+            cursor = await connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = 'ingest_document' "
+                "AND status IN ('parsing', 'embedding'))"
+            )
+            uploading = await cursor.fetchone()
+            if not is_active and uploading is not None and uploading[0]:
+                raise IndexStateError(
+                    "An upload is being indexed into the active index. Try again when it is done."
+                )
         await connection.execute("UPDATE indexes SET is_active = false WHERE is_active")
         await connection.execute(
             "UPDATE indexes SET is_active = true, status = 'ready' WHERE id = %s", (index_id,)
@@ -460,26 +493,31 @@ async def queue_build(
     index_id: int,
     enqueue: Callable[[AsyncConnection[TupleRow]], Awaitable[object]],
 ) -> bool:
-    """Queue a new build of the index if it needs one: it failed, or it is building with no
-    build job that may still fill it (none, or one that died, failed or was cancelled). True if
-    it was queued.
+    """Queue a new build of the index if it needs one: it failed, it is building with no build
+    job that may still fill it (none, or one that died, failed or was cancelled), or it is ready,
+    not active, and lacks documents the active index holds. True if it was queued.
 
     `enqueue` inserts the job on the connection it is given, in this transaction. The index's
     row stays locked until the commit, so two requests at once queue one build, and the worker's
     sweep of stopped builds (`fail_stopped_builds`) waits for the new job."""
     async with pool.connection() as connection, connection.transaction():
         cursor = await connection.execute(
-            "SELECT status FROM indexes WHERE id = %s FOR UPDATE", (index_id,)
+            f"SELECT status, is_active, {_missing('indexes')} FROM indexes WHERE id = %s "
+            f"FOR UPDATE",
+            (index_id,),
         )
         row = await cursor.fetchone()
         if row is None:
             raise LookupError(f"No index {index_id}")
+        status, is_active, missing = row
         cursor = await connection.execute(
             f"SELECT status FROM ({_LATEST_BUILD_JOBS}) latest WHERE index_id = %s", (index_id,)
         )
         job = await cursor.fetchone()
         live = job is not None and job[0] in _LIVE_JOB
-        if not (row[0] == "failed" or (row[0] == "building" and not live)):
+        stopped = status == "building" and not live
+        behind = status == "ready" and not is_active and missing > 0
+        if not (status == "failed" or stopped or behind):
             return False
         await connection.execute(
             "UPDATE indexes SET status = 'building', error = NULL WHERE id = %s", (index_id,)
