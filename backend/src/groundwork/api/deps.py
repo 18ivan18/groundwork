@@ -4,6 +4,7 @@ from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request, status
 
+from groundwork.agent.service import AgentService
 from groundwork.api.answers import render_reply
 from groundwork.auth import Authenticator, UnauthenticatedError
 from groundwork.config import Settings
@@ -86,6 +87,11 @@ def get_conversations(request: Request) -> ConversationStore:
     return conversations
 
 
+def get_agent(services: ServicesDep) -> AgentService | None:
+    """None when no model is configured for it."""
+    return None if services is None else services.agent
+
+
 def get_rewriter(request: Request) -> QueryRewriter:
     return cast(QueryRewriter, request.app.state.rewriter)
 
@@ -121,6 +127,7 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 QAServiceDep = Annotated[QAService, Depends(get_qa_service)]
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 RewriterDep = Annotated[QueryRewriter, Depends(get_rewriter)]
+AgentDep = Annotated[AgentService | None, Depends(get_agent)]
 AnswerCacheDep = Annotated[AnswerCache | None, Depends(get_answer_cache)]
 
 
@@ -130,8 +137,17 @@ def get_chat(
     conversations: ConversationsDep,
     cache: AnswerCacheDep,
     store: StoreDep,
+    agent: AgentDep,
 ) -> ChatService:
-    return ChatService(service, rewriter, conversations, store, render=render_reply, cache=cache)
+    return ChatService(
+        service,
+        rewriter,
+        conversations,
+        store,
+        render=render_reply,
+        cache=cache,
+        agent=agent,
+    )
 
 
 ChatDep = Annotated[ChatService, Depends(get_chat)]

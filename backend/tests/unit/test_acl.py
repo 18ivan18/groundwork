@@ -16,11 +16,13 @@ import pytest
 from conftest import empty_database
 from fastapi.testclient import TestClient
 
+from groundwork.agent.tools import Toolbox
 from groundwork.api.deps import get_qa_service, get_rewriter
 from groundwork.config import Settings
 from groundwork.db.pool import Pool
 from groundwork.domain.models import Access, Chunk, DocumentMeta, DocumentQuery
 from groundwork.domain.users import load_users
+from groundwork.llm.base import ToolUseBlock
 from groundwork.llm.fake import FakeLLM, as_task
 from groundwork.main import create_app
 from groundwork.prompts.loader import load_prompt
@@ -239,3 +241,35 @@ async def test_the_stream_answers_from_what_the_user_may_read(
         assert {p["title"] for p in events["answer"]["retrieved"]} == VISIBLE[user]
         assert {s["title"] for s in events["answer"]["sources"]} <= VISIBLE[user]
     assert {s["title"] for m in stored for s in m["sources"] or []} <= VISIBLE[user]
+
+
+@pytest.mark.parametrize("user", sorted(VISIBLE))
+async def test_the_agent_s_tools_return_only_what_the_user_may_read(
+    library: Library, user: str
+) -> None:
+    """Every tool that reads documents (M8), asked for each document by id as well as by search. A
+    restricted document gives word for word what a missing one does."""
+    tools = Toolbox(library.retriever, library.store, access=access(user))
+    titles = {c.chunk_id: d.title for c, d in await library.store.all_passages()}
+    documents = {chunk_id.split(":")[0]: title for chunk_id, title in titles.items()}
+
+    async def call(name: str, **arguments: object) -> tuple[bool, str]:
+        [result] = await tools.run([ToolUseBlock("a", name, arguments)])
+        return result.ok, result.content
+
+    missing_passage = await call("get_passage", chunk_id="999999:0")
+    missing_document = await call("get_document_outline", document_id="999999")
+
+    for chunk_id, title in titles.items():
+        found = await call("get_passage", chunk_id=chunk_id)
+        assert found[0] if title in VISIBLE[user] else found == missing_passage
+    for document_id, title in documents.items():
+        found = await call("get_document_outline", document_id=document_id)
+        assert found[0] if title in VISIBLE[user] else found == missing_document
+    _, listed = await call("list_documents")
+    assert {title for title in DOCUMENTS if title in listed} == VISIBLE[user]
+    for k in (1, 8):
+        assert (await call("search_docs", query=QUERY, k=k))[0]
+
+    # Whatever was asked, the run's evidence, and so its sources, is the user's own.
+    assert {p.document.title for p in tools.state.evidence.passages} == VISIBLE[user]

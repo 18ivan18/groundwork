@@ -19,6 +19,7 @@ from groundwork.llm.base import (
     TextBlock,
     TextDelta,
     ToolCall,
+    ToolCallRejected,
     ToolResultBlock,
     ToolSpec,
     ToolUseBlock,
@@ -61,6 +62,14 @@ def _to_chat(system: str, messages: Sequence[Message]) -> list[ChatCompletionMes
         if text:
             chat.append({"role": "user", "content": text})
     return chat
+
+
+def _rejected_tool_call(error: Exception) -> bool:
+    """Groq checks a tool call against its schema itself, and fails the request, or the stream
+    half way, when they differ."""
+    return isinstance(error, openai.APIError) and (
+        error.code == "tool_use_failed" or "tool call validation failed" in error.message.lower()
+    )
 
 
 def _to_tools(tools: Sequence[ToolSpec]) -> list[ChatCompletionToolParam]:
@@ -119,6 +128,8 @@ class OpenAICompatibleClient:
         self.provider = provider
 
     def _raise(self, error: Exception) -> NoReturn:
+        if _rejected_tool_call(error):
+            raise ToolCallRejected(f"{self.provider} rejected the model's tool call.") from error
         if isinstance(error, openai.APITimeoutError):
             raise timeout_error(self.provider) from error
         if isinstance(error, openai.APIConnectionError):

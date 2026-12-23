@@ -68,7 +68,7 @@ tasks:
   contextualize: [groq-small, anthropic-small]
   # Never the answer model's family: a model is lenient with its own mistakes.
   judge: [groq-qwen, anthropic-large]
-  agent: [groq-large, anthropic-large]
+  agent: [groq-large, groq-small, anthropic-large]
 
 retry:
   # Tries per model before the next one takes over.

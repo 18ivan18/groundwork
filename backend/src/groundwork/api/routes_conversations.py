@@ -14,13 +14,14 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 
+from groundwork.agent.loop import StepStarted, ToolCalled, ToolReturned, step_record
 from groundwork.api import sse
 from groundwork.api.answers import to_passage
 from groundwork.api.deps import ChatDep, ConversationsDep, CurrentUser
 from groundwork.api.routes_ask import to_filters
 from groundwork.api.schemas import (
     AnswerEvent,
-    AskRequest,
+    AskStreamRequest,
     ConversationCreate,
     ConversationResponse,
     ErrorEvent,
@@ -28,13 +29,17 @@ from groundwork.api.schemas import (
     MessageResponse,
     RetrievalEvent,
     RewriteEvent,
+    RouteEvent,
     SourceResponse,
+    StepEvent,
     StreamTimings,
     TokenEvent,
+    ToolCallEvent,
+    ToolResultEvent,
 )
 from groundwork.llm.base import LLMError
 from groundwork.observability.tracing import request_id
-from groundwork.qa.chat import CacheHit, ChatStep, Replied, Rewritten
+from groundwork.qa.chat import CacheHit, ChatStep, Replied, Rewritten, Routed
 from groundwork.qa.conversations import Conversation, StoredMessage
 from groundwork.qa.service import Retrieval, Token
 
@@ -68,6 +73,7 @@ def message_response(message: StoredMessage) -> MessageResponse:
             else [SourceResponse.model_validate(source) for source in message.sources]
         ),
         refusal=message.refusal,
+        steps=(message.usage or {}).get("steps"),
         created_at=message.created_at,
     )
 
@@ -143,7 +149,19 @@ def to_event(step: ChatStep) -> bytes:
             )
         case Token(text):
             return sse.event("token", TokenEvent(text=text))
-        case Replied(message_id, reply, timings, cached, rewrite):
+        case Routed(reason):
+            return sse.event("route", RouteEvent(reason=reason))
+        case StepStarted(number):
+            return sse.event("step", StepEvent(step=number))
+        case ToolCalled(number, call):
+            return sse.event(
+                "tool_call",
+                ToolCallEvent(step=number, id=call.id, name=call.name, arguments=dict(call.input)),
+            )
+        case ToolReturned(number, result):
+            [record] = step_record(number, [result])["calls"]
+            return sse.event("tool_result", ToolResultEvent(step=number, **record))
+        case Replied(message_id, reply, timings, cached, rewrite, steps):
             timings_ms = StreamTimings(
                 retrieval=timings.retrieval_ms,
                 generation=timings.generation_ms,
@@ -158,6 +176,7 @@ def to_event(step: ChatStep) -> bytes:
                         "timings_ms": timings_ms,
                         "cached": cached,
                         "rewrite": rewrite,
+                        "steps": steps,
                     }
                 ),
             )
@@ -191,6 +210,10 @@ async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
         "4. `answer`: the checked answer, which replaces the preview; or `error`, a message "
         "safe to show, at any point.\\n"
         "5. `done`, always last.\\n\\n"
+        "When the agent answers, a `route` event with the reason takes the place of `retrieval`. "
+        "Then each step is a `step`, its `token`s, a `tool_call` per tool and, once all have "
+        "finished, a `tool_result` for each. The last step calls no tool: its tokens preview the "
+        "answer.\\n\\n"
         "The question and answer are stored in the conversation once the answer is final. "
         "First questions are answered from the answer cache when the same user groups asked "
         "them, with the same filters and `top_k`, of the same index generation."
@@ -203,7 +226,7 @@ async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
 )
 async def ask_stream(
     conversation_id: ConversationId,
-    request: AskRequest,
+    request: AskStreamRequest,
     conversations: ConversationsDep,
     chat: ChatDep,
     user: CurrentUser,
@@ -220,6 +243,7 @@ async def ask_stream(
         request.question,
         to_filters(request),
         request.top_k,
+        mode=request.mode,
         # Read here: the events are sent after the request middleware has reset it.
         trace_id=request_id.get(),
     )

@@ -34,8 +34,9 @@ class Source:
 
 
 # Why no answer was written: the relevance gate stopped the question before the LLM, the model
-# replied INSUFFICIENT_EVIDENCE, or its reply was discarded for having no valid citation.
-Refusal = Literal["gate", "model", "no_citations"]
+# replied INSUFFICIENT_EVIDENCE, or its reply was discarded for having no valid citation. The last
+# three are the agent's (agent/loop.py): it ran out of steps, tokens or time before answering.
+Refusal = Literal["gate", "model", "no_citations", "step_limit", "token_budget", "timeout"]
 
 
 @dataclass(frozen=True)

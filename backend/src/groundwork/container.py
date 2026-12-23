@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from groundwork.agent.loop import Agent, AgentLimits
+from groundwork.agent.router import AgentRouter
+from groundwork.agent.service import AgentService
 from groundwork.config import Settings
 from groundwork.db.pool import Pool, open_pool
 from groundwork.domain.users import User
@@ -40,7 +43,7 @@ from groundwork.retrieval.embedder import (
     QueryEmbeddingCache,
     SentenceTransformerEmbedder,
 )
-from groundwork.retrieval.hybrid import HybridRetriever
+from groundwork.retrieval.hybrid import HybridRetriever, Retriever
 from groundwork.retrieval.indexes import (
     IndexInfo,
     IndexSpec,
@@ -86,6 +89,8 @@ class Services:
     qa: QAService
     uploads: UploadService
     rewriter: QueryRewriter
+    # None when the agent or route task has no model with a key: every question is plain RAG.
+    agent: AgentService | None = None
 
 
 def build_router(settings: Settings) -> LLMRouter:
@@ -103,6 +108,28 @@ def build_rewriter(settings: Settings, router: LLMRouter) -> QueryRewriter:
         router.for_task("rewrite"),
         load_prompt("rewrite", directory=settings.prompts_dir),
         max_tokens=REWRITE_MAX_TOKENS,
+    )
+
+
+def build_agent(
+    settings: Settings, router: LLMRouter, retriever: Retriever, store: ChunkStore
+) -> AgentService | None:
+    """The agent over one index, or None when one of its two tasks has no model with a key."""
+    if not {"agent", "route"} <= router.tasks.keys():
+        return None
+    limits = AgentLimits(
+        max_steps=settings.agent_max_steps,
+        token_budget=settings.agent_token_budget,
+        timeout_seconds=settings.agent_timeout_seconds,
+        context_tokens=settings.agent_context_tokens,
+    )
+    agent_prompt = load_prompt("agent", directory=settings.prompts_dir)
+    route_prompt = load_prompt("route", directory=settings.prompts_dir)
+    return AgentService(
+        Agent(router.for_task("agent"), agent_prompt, limits),
+        AgentRouter(router.for_task("route"), route_prompt),
+        retriever,
+        store,
     )
 
 
@@ -260,6 +287,7 @@ class ServiceFactory:
                 max_bytes=settings.max_upload_mb * 1024 * 1024,
             ),
             rewriter=self.rewriter,
+            agent=build_agent(settings, self.router, retriever, store),
         )
 
 

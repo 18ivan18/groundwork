@@ -27,14 +27,21 @@ def passage_source(passage: ScoredPassage) -> str:
     return ", ".join(parts)
 
 
-def _format_passage(number: int, passage: ScoredPassage) -> str:
+def format_passage(number: int, passage: ScoredPassage, *, ids: bool = False) -> str:
+    """One passage as the models read it; with `ids`, naming the chunk and document an agent's
+    tools take."""
     # Titles and text can come from uploads, so neither may break out of the delimiters. Only the
     # tag is escaped in the text: full escaping would make the model quote "AT&amp;T".
     source = html.escape(passage_source(passage), quote=True)
     text = _PASSAGE_TAG.sub(r"&lt;\1", passage.chunk.text)
-    return f'<passage id="{number}" source="{source}">\n{text}\n</passage>'
+    named = (
+        f' chunk_id="{passage.chunk.chunk_id}" document_id="{passage.document.doc_id}"'
+        if ids
+        else ""
+    )
+    return f'<passage id="{number}"{named} source="{source}">\n{text}\n</passage>'
 
 
 def build_user_message(question: str, passages: Sequence[ScoredPassage]) -> str:
-    blocks = [_format_passage(number, p) for number, p in enumerate(passages, start=1)]
+    blocks = [format_passage(number, p) for number, p in enumerate(passages, start=1)]
     return "\n\n".join([*blocks, f"<question>\n{question}\n</question>"])
