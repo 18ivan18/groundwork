@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { getLibraryFacets, isNotFoundError } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import type { AskFilters } from "@/api/types";
 import { NativeSelect } from "@/components/NativeSelect";
 import { SectionLabel } from "@/components/SectionLabel";
 import { SEARCH_INPUT_PROPS } from "@/components/shell/useSlashToSearch";
@@ -16,7 +15,7 @@ import { Label } from "@/components/ui/label";
 
 import { ConversationList, UNTITLED } from "./ConversationList";
 import { TurnView } from "./TurnView";
-import type { Turn } from "./turns";
+import type { AskOptions, Turn } from "./turns";
 import { useChat, useConversations } from "./useChat";
 
 const MIN_LENGTH = 3;
@@ -37,6 +36,7 @@ export function ChatPage() {
   const conversations = useConversations();
   const facets = useQuery({ queryKey: queryKeys.libraryFacets(), queryFn: getLibraryFacets });
   const [collection, setCollection] = useState(ALL_COLLECTIONS);
+  const [agentMode, setAgentMode] = useState(false);
   const [question, setQuestion] = useState("");
   const [tooShort, setTooShort] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -71,8 +71,11 @@ export function ChatPage() {
       UNTITLED)
     : "New chat";
 
-  function filters(): AskFilters | undefined {
-    return collection === ALL_COLLECTIONS ? undefined : { collections: [collection] };
+  function options(): AskOptions {
+    return {
+      filters: collection === ALL_COLLECTIONS ? undefined : { collections: [collection] },
+      agent: agentMode,
+    };
   }
 
   function submit(event: FormEvent) {
@@ -85,7 +88,7 @@ export function ChatPage() {
     setTooShort(text.length < MIN_LENGTH);
     if (text.length < MIN_LENGTH) return;
     setQuestion("");
-    void chat.ask(text, filters());
+    void chat.ask(text, options());
   }
 
   function open(id: string | null) {
@@ -146,7 +149,7 @@ export function ChatPage() {
               onSelectSource={(turnKey, sourceId) =>
                 setSelection({ turnKey, sourceId, at: Date.now() })
               }
-              onRetry={(failed) => void chat.ask(failed.question, failed.filters)}
+              onRetry={(failed) => void chat.ask(failed.question, failed.options)}
             />
           ))}
           <div ref={threadEnd} />
@@ -172,6 +175,18 @@ export function ChatPage() {
               }
               className="h-11 min-w-0 flex-auto text-[15px] md:text-[15px]"
             />
+            <Label
+              className="font-normal whitespace-nowrap"
+              title="Always answer in several steps, with tools. Off, that is decided for each question."
+            >
+              <input
+                type="checkbox"
+                className="size-4 accent-primary"
+                checked={agentMode}
+                onChange={(event) => setAgentMode(event.target.checked)}
+              />
+              Agent mode
+            </Label>
             <Button
               type="submit"
               variant={chat.asking ? "outline" : "default"}

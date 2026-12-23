@@ -5,9 +5,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, askStream, createConversation, listConversations, listMessages } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
-import type { AskFilters } from "@/api/types";
 
-import { applyEvent, failTurn, isInProgress, newTurn, stopTurn, turnsFromMessages, type Turn } from "./turns";
+import {
+  applyEvent,
+  failTurn,
+  isInProgress,
+  newTurn,
+  stopTurn,
+  turnsFromMessages,
+  type AskOptions,
+  type Turn,
+} from "./turns";
 
 const UNKNOWN_ERROR = "Something went wrong. Please try again.";
 
@@ -54,9 +62,9 @@ export function useChat() {
     setConversationId(id);
   }
 
-  async function ask(question: string, filters?: AskFilters) {
+  async function ask(question: string, options: AskOptions = {}) {
     abort();
-    const turn = newTurn(question, filters);
+    const turn = newTurn(question, options);
     const controller = new AbortController();
     stream.current = { controller, key: turn.key };
     setLive((turns) => [...turns, turn]);
@@ -71,7 +79,12 @@ export function useChat() {
         queryClient.setQueryData(queryKeys.conversations.messages(id), []);
         setConversationId(id);
       }
-      for await (const event of askStream(id, { question, filters }, controller.signal)) {
+      const body = {
+        question,
+        filters: options.filters,
+        mode: options.agent ? ("agent" as const) : undefined,
+      };
+      for await (const event of askStream(id, body, controller.signal)) {
         update(turn.key, (current) => applyEvent(current, event));
       }
     } catch (error) {

@@ -170,6 +170,27 @@ export const ConversationSchema = z.object({
 
 export const ConversationListSchema = z.array(ConversationSchema);
 
+export const TicketDraftSchema = z.object({
+  title: z.string(),
+  body: z.string(),
+  priority: z.enum(["low", "normal", "high"]),
+});
+
+/** One tool call of the agent, and its result in one line. */
+export const AgentCallSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+  ok: z.boolean(),
+  summary: z.string(),
+  duration_ms: z.number(),
+  /** A ticket draft. Nothing was created. */
+  draft: TicketDraftSchema.nullable(),
+});
+
+/** A step of the agent. Its calls ran at the same time. */
+export const AgentStepSchema = z.object({ step: z.number(), calls: z.array(AgentCallSchema) });
+
 export const MessageSchema = z.object({
   id: z.number(),
   role: z.enum(["user", "assistant"]),
@@ -180,6 +201,8 @@ export const MessageSchema = z.object({
   sources: z.array(SourceSchema).nullable(),
   /** Why no answer was written; null when one was. */
   refusal: z.string().nullable(),
+  /** The agent's steps; null when plain RAG answered. */
+  steps: z.array(AgentStepSchema).nullable(),
   created_at: z.string(),
 });
 
@@ -194,6 +217,21 @@ export const RetrievalEventSchema = z.object({
   gate: z.enum(["passed", "refused"]),
   cached: z.boolean(),
 });
+
+/** `route`: the agent answers this question, and why. */
+export const RouteEventSchema = z.object({ reason: z.string() });
+
+/** `step`: a model call of the agent begins. */
+export const StepEventSchema = z.object({ step: z.number() });
+
+/** `tool_call`: the agent asked for a tool; its `tool_result` has the same step and id. */
+export const ToolCallEventSchema = z.object({
+  step: z.number(),
+  id: z.string(),
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+});
+export const ToolResultEventSchema = AgentCallSchema.extend({ step: z.number() });
 
 /** `token`: a piece of the unchecked preview. */
 export const TokenEventSchema = z.object({ text: z.string() });
@@ -215,6 +253,7 @@ export const AnswerEventSchema = z.object({
   prompt_version: z.string(),
   cached: z.boolean(),
   rewrite: z.string().nullable(),
+  steps: z.array(AgentStepSchema).nullable(),
 });
 
 /** `error`: a safe message; the answer will not come. */

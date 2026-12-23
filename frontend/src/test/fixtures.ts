@@ -142,6 +142,7 @@ export function makeAnswerEvent(overrides: Partial<AnswerEvent> = {}): AnswerEve
     prompt_version: "answer-5",
     cached: false,
     rewrite: null,
+    steps: null,
     ...overrides,
   };
 }
@@ -163,6 +164,7 @@ export function makeMessage(overrides: Partial<Message> = {}): Message {
     rewrite: null,
     sources: null,
     refusal: null,
+    steps: null,
     created_at: "2026-03-02T09:30:00Z",
     ...overrides,
   };

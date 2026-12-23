@@ -3,6 +3,11 @@
 import type { z } from "zod";
 
 import type {
+  AgentCallSchema,
+  AgentStepSchema,
+  TicketDraftSchema,
+  ToolCallEventSchema,
+  ToolResultEventSchema,
   AnswerEventSchema,
   AskResponseSchema,
   ConversationSchema,
@@ -60,9 +65,18 @@ export type RetrievalEvent = z.infer<typeof RetrievalEventSchema>;
 export type AnswerEvent = z.infer<typeof AnswerEventSchema>;
 
 /** One event of POST /api/conversations/{id}/ask/stream, in the order the server sends them. */
+export type AgentCall = z.infer<typeof AgentCallSchema>;
+export type AgentStep = z.infer<typeof AgentStepSchema>;
+export type TicketDraft = z.infer<typeof TicketDraftSchema>;
+export type ToolCallEvent = z.infer<typeof ToolCallEventSchema>;
+export type ToolResultEvent = z.infer<typeof ToolResultEventSchema>;
 export type StreamEvent =
   | { type: "rewrite"; data: RewriteEvent }
   | { type: "retrieval"; data: RetrievalEvent }
+  | { type: "route"; data: { reason: string } }
+  | { type: "step"; data: { step: number } }
+  | { type: "tool_call"; data: ToolCallEvent }
+  | { type: "tool_result"; data: ToolResultEvent }
   | { type: "token"; data: { text: string } }
   | { type: "answer"; data: AnswerEvent }
   | { type: "error"; data: { message: string } }
@@ -135,6 +149,8 @@ export interface AskRequest {
   question: string;
   filters?: AskFilters;
   top_k?: number;
+  /** Left out, a small model chooses between one search and the agent. */
+  mode?: "auto" | "rag" | "agent";
 }
 
 export interface UploadTags {

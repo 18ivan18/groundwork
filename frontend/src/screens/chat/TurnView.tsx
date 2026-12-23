@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { parseAnswer } from "@/lib/citations";
 import { passageLabel, plural } from "@/lib/format";
 
-import type { Turn } from "./turns";
+import { AgentSteps } from "./AgentSteps";
+import { isInProgress, type Turn } from "./turns";
 
 interface TurnViewProps {
   turn: Turn;
@@ -28,6 +29,12 @@ export function TurnView({ turn, onSelectSource, onRetry }: TurnViewProps) {
           Searched as: “{turn.rewrite}”
         </p>
       )}
+      {turn.routeReason && (
+        <p className="text-xs text-muted-foreground">Routed to the agent: {turn.routeReason}</p>
+      )}
+      {turn.steps && turn.steps.length > 0 && (
+        <AgentSteps steps={turn.steps} running={isInProgress(turn)} />
+      )}
       <TurnBody turn={turn} onSelectSource={onSelectSource} onRetry={onRetry} />
     </>
   );
@@ -39,7 +46,7 @@ function TurnBody({ turn, onSelectSource, onRetry }: TurnViewProps) {
       return (
         <article aria-label="Answer, searching" aria-busy="true" className={ANSWER}>
           <p role="status" className="text-[15px] text-muted-foreground">
-            Searching your documents…
+            {turn.steps ? "Working on it…" : "Searching your documents…"}
           </p>
         </article>
       );
@@ -168,6 +175,7 @@ function Answer({ turn, onSelectSource }: Pick<TurnViewProps, "turn" | "onSelect
           <span className="font-mono text-muted-foreground">
             {[
               run.prompt_version,
+              turn.steps && plural(turn.steps.length, "step") + " with tools",
               run.model,
               `${((run.timings_ms.retrieval + run.timings_ms.generation) / 1000).toFixed(1)} s`,
             ]
@@ -223,6 +231,18 @@ const REFUSALS: Record<string, { title: string; detail: string } | undefined> = 
     title: "This answer couldn't be checked.",
     detail:
       "The model's reply didn't cite the passages it was given, so it isn't shown. Asking again may work.",
+  },
+  step_limit: {
+    title: "The agent stopped before it had an answer.",
+    detail: "It reached its limit of steps. A narrower question may work.",
+  },
+  token_budget: {
+    title: "The agent stopped before it had an answer.",
+    detail: "It read as much as one question allows. A narrower question may work.",
+  },
+  timeout: {
+    title: "The agent stopped before it had an answer.",
+    detail: "It ran out of time. Asking again, or a narrower question, may work.",
   },
 };
 const UNKNOWN_REFUSAL = {
