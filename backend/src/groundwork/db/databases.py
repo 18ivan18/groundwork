@@ -88,11 +88,14 @@ async def empty_eval_database(pool: Pool, app_database_url: str) -> None:
     await empty_database(pool, eval_database_name(app_database_url))
 
 
-async def open_eval_database(app_database_url: str) -> Pool:
-    """A pool on the eval database, created and migrated if needed, and emptied."""
+async def open_eval_database(app_database_url: str, *, empty: bool = True) -> Pool:
+    """A pool on the eval database, created and migrated if needed, and emptied unless `empty`
+    is False (the chunking lab keeps its indexes between runs)."""
     url = eval_database_url(app_database_url)
     await asyncio.to_thread(create_and_migrate, url)
     pool = await open_pool(url)
+    if not empty:
+        return pool
     try:
         await empty_eval_database(pool, app_database_url)
     except BaseException:

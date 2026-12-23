@@ -127,6 +127,16 @@ class MemoryStore:
             self._publish()
         return document
 
+    async def add_chunks(
+        self, doc_id: str, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]]
+    ) -> Document | None:
+        stored = self._data.documents.get(doc_id)
+        if stored is None:
+            return None
+        return self._store(
+            stored.document, stored.content_hash, chunks, embeddings, stored.document, None
+        )
+
     async def add_corpus_document(
         self,
         meta: DocumentMeta,

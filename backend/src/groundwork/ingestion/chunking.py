@@ -112,7 +112,7 @@ def page_at(page_spans: Sequence[PageSpan], position: int) -> int | None:
 def chunk_document(
     doc_id: str,
     text: str,
-    sections: list[Section],
+    sections: Sequence[Section],
     counter: TokenCounter,
     *,
     chunk_tokens: int,

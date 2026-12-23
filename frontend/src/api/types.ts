@@ -13,7 +13,16 @@ import type {
   BulkDeleteResponseSchema,
   ClientConfigSchema,
   CollectionSchema,
+  ComparePassageSchema,
+  CompareResponseSchema,
+  CompareSideSchema,
   DocumentDetailSchema,
+  LabChunkSchema,
+  LabChunksResponseSchema,
+  LabChunkStatsSchema,
+  LabDocumentSchema,
+  LabIndexSchema,
+  LabIndexStatusSchema,
   HealthSchema,
   JobSchema,
   JobStatusSchema,
@@ -128,4 +137,44 @@ export interface UploadTags {
   doc_date: string;
   /** Groups that may read it, from the uploader's own. Empty or left out: only the uploader. */
   access_groups?: string[];
+}
+
+// --- Chunking lab (M6) -------------------------------------------------------------------------
+
+export type LabIndexStatus = z.infer<typeof LabIndexStatusSchema>;
+export type LabIndex = z.infer<typeof LabIndexSchema>;
+export type LabDocument = z.infer<typeof LabDocumentSchema>;
+export type LabChunk = z.infer<typeof LabChunkSchema>;
+export type LabChunkStats = z.infer<typeof LabChunkStatsSchema>;
+export type LabChunksResponse = z.infer<typeof LabChunksResponseSchema>;
+export type ComparePassage = z.infer<typeof ComparePassageSchema>;
+export type CompareSide = z.infer<typeof CompareSideSchema>;
+export type CompareResponse = z.infer<typeof CompareResponseSchema>;
+
+export type ChunkerName = "window" | "semantic";
+export type ContextualizerName = "none" | "header" | "llm" | "header+llm";
+
+/** POST /api/lab/indexes. The embedder is always the configured one. */
+export interface NewIndexRequest {
+  chunker: ChunkerName;
+  chunker_params: Record<string, unknown>;
+  contextualizer: ContextualizerName;
+  contextualizer_params: Record<string, unknown>;
+  /** Left out: the server names it from the spec. */
+  name?: string;
+}
+
+export type CompareMode = "reranked" | "hybrid" | "dense" | "sparse";
+
+/** POST /api/lab/compare. */
+export interface CompareRequest {
+  question: string;
+  index_a: number;
+  index_b: number;
+  /** Search with this user's access, not the admin's. */
+  as_user: string;
+  mode: CompareMode;
+  /** A pattern the evidence passage matches. */
+  evidence?: string;
+  top_k?: number;
 }

@@ -15,8 +15,7 @@ import groundwork
 from groundwork.domain.models import content_hash
 from groundwork.ingestion.corpus import CorpusEntry
 from groundwork.ingestion.loaders import loader_for
-from groundwork.ingestion.pipeline import PreparedDocument, prepare_document
-from groundwork.retrieval.embedder import Embedder
+from groundwork.ingestion.pipeline import IndexPipeline
 from groundwork.retrieval.store import ChunkStore, CorpusDocument, normalized_groups
 
 # "removed" is also the outcome of a document that nothing replaces: its new text is too little to
@@ -70,14 +69,13 @@ def _name(collection: str, key: str) -> str:
 
 async def sync_corpus(
     entries: Sequence[CorpusEntry],
-    embedder: Embedder,
+    pipeline: IndexPipeline,
     store: ChunkStore,
     *,
-    chunk_tokens: int,
-    chunk_overlap: int,
     on_result: ResultCallback | None = None,
 ) -> SyncReport:
-    """Make the index match `entries`, which must be the whole corpus: a corpus document they
+    """Make the index match `entries`, which must be the whole corpus, each document chunked,
+    contextualized and embedded by the index's `pipeline`: a corpus document they
     don't list is removed. Raises ValueError for no entries, so that a missing directory can't
     empty the library.
 
@@ -125,7 +123,7 @@ async def sync_corpus(
                     started = time.perf_counter()
                     try:
                         outcome, chunks = await _sync_document(
-                            entry, stored.get(name), embedder, store, chunk_tokens, chunk_overlap
+                            entry, stored.get(name), pipeline, store
                         )
                         result = SyncResult(name, outcome, chunks, time.perf_counter() - started)
                     except Exception as error:
@@ -150,18 +148,18 @@ async def _failed(
 ) -> SyncResult:
     """The result of a document that failed, after removing its old copy if its groups changed."""
     if stored is None:
-        return SyncResult(name, "failed", error=_describe(error))
+        return SyncResult(name, "failed", error=describe_error(error))
     if stored.document.access_groups == normalized_groups(entry.meta.access_groups):
-        return SyncResult(name, "failed", error=_describe(error), old_copy="kept")
+        return SyncResult(name, "failed", error=describe_error(error), old_copy="kept")
     try:
         await store.remove_corpus_documents([stored.document.doc_id])
     except Exception as removal:
-        both = f"{_describe(error)}; removing the old copy: {_describe(removal)}"
+        both = f"{describe_error(error)}; removing the old copy: {describe_error(removal)}"
         return SyncResult(name, "failed", error=both, old_copy="not removed")
-    return SyncResult(name, "failed", error=_describe(error), old_copy="removed")
+    return SyncResult(name, "failed", error=describe_error(error), old_copy="removed")
 
 
-def _describe(error: Exception) -> str:
+def describe_error(error: Exception) -> str:
     """The error's type and where in this package it came from. Not its message, which may quote
     the document: an embedder's its input, a database's the row. For Python's own operating system
     errors, the text of their number is added."""
@@ -182,10 +180,8 @@ def _describe(error: Exception) -> str:
 async def _sync_document(
     entry: CorpusEntry,
     stored: CorpusDocument | None,
-    embedder: Embedder,
+    pipeline: IndexPipeline,
     store: ChunkStore,
-    chunk_tokens: int,
-    chunk_overlap: int,
 ) -> tuple[SyncOutcome, int]:
     """Make the index hold this document as its manifest describes it. The outcome, and how many
     chunks were stored."""
@@ -205,17 +201,8 @@ async def _sync_document(
     if stored is not None and current and stored.in_index:
         return "skipped", 0
 
-    def prepare() -> PreparedDocument:
-        return prepare_document(
-            loader_for(entry.path.name)(raw),
-            entry.meta,
-            digest,
-            embedder,
-            chunk_tokens=chunk_tokens,
-            chunk_overlap=chunk_overlap,
-        )
-
-    prepared = await asyncio.to_thread(prepare)
+    loaded = await asyncio.to_thread(loader_for(entry.path.name), raw)
+    prepared = await pipeline.prepare(loaded, entry.meta, digest)
     if not prepared.chunks:
         if stored is not None and not current:
             await store.remove_corpus_documents([stored.document.doc_id])

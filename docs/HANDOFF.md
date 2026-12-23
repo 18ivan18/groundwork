@@ -694,6 +694,8 @@ configuration beside the retrieval scores; held-out set run once for the chosen 
 **Done when:** the matrix runs end to end, Ivan has looked at the chunk viewer on each collection, and
 the active index is chosen from the numbers.
 
+*Done in M6:* methods, results and the choice in `docs/CHUNKING.md`; decisions in D33.
+
 ### M7: Evaluation v2
 
 **Why:** to judge generation, not just retrieval, and to keep the numbers honest.

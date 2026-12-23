@@ -1,7 +1,7 @@
 // Every TanStack Query key in the app comes from here, so invalidation can target a whole family:
 // `queryClient.invalidateQueries({ queryKey: queryKeys.documents.all() })` refreshes every
 // document list and detail. Switching user clears the whole cache, so keys don't name the user.
-import type { DocumentListParams, JobListParams } from "./types";
+import type { CompareRequest, DocumentListParams, JobListParams } from "./types";
 
 export const queryKeys = {
   health: () => ["health"] as const,
@@ -27,5 +27,13 @@ export const queryKeys = {
     lists: () => ["jobs", "list"] as const,
     list: (params: JobListParams = {}) => ["jobs", "list", params] as const,
     detail: (jobId: string) => ["jobs", "detail", jobId] as const,
+  },
+  lab: {
+    all: () => ["lab"] as const,
+    indexes: () => ["lab", "indexes"] as const,
+    documents: () => ["lab", "documents"] as const,
+    chunks: (documentId: string, indexIds: number[]) =>
+      ["lab", "chunks", documentId, indexIds] as const,
+    compare: (body: CompareRequest) => ["lab", "compare", body] as const,
   },
 };

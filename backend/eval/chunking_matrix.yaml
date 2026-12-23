@@ -1,0 +1,72 @@
+# The chunking lab's configurations (M6), run by eval/run_chunking_lab.py.
+#
+# Each configuration is one index in the eval database, named after the configuration. Strategies
+# are compared at the same chunk size (320 tokens), beside the app's current 400/header index as
+# the baseline: changing the size and the method at once would mix two changes.
+#
+# `collections` defaults to the matrix's. LLM contexts run on Groq's free tier, so they cover
+# northwind and engineering only (Ivan, 2026-12-04). `best_of` takes the chunker and its
+# parameters from the best of the named configurations, once they have been measured.
+# `embedder` defaults to bge-small through fastembed, the app's model.
+
+collections: [books, engineering, northwind, sec-10k]
+
+configs:
+  - name: window-400-header
+    baseline: true
+    chunker: window
+    chunker_params: {chunk_tokens: 400, chunk_overlap: 60}
+
+  - name: window-200-header
+    chunker: window
+    chunker_params: {chunk_tokens: 200, chunk_overlap: 60}
+
+  - name: window-320-header
+    chunker: window
+    chunker_params: {chunk_tokens: 320, chunk_overlap: 60}
+
+  - name: semantic-p90-b0-header
+    chunker: semantic
+    chunker_params: {breakpoint: percentile, threshold: 90, buffer: 0, min_tokens: 64, max_tokens: 320}
+
+  - name: semantic-p90-b1-header
+    chunker: semantic
+    chunker_params: {breakpoint: percentile, threshold: 90, buffer: 1, min_tokens: 64, max_tokens: 320}
+
+  - name: semantic-p95-b0-header
+    chunker: semantic
+    chunker_params: {breakpoint: percentile, threshold: 95, buffer: 0, min_tokens: 64, max_tokens: 320}
+
+  - name: semantic-p95-b1-header
+    chunker: semantic
+    chunker_params: {breakpoint: percentile, threshold: 95, buffer: 1, min_tokens: 64, max_tokens: 320}
+
+  - name: window-320-header+llm
+    chunker: window
+    chunker_params: {chunk_tokens: 320, chunk_overlap: 60}
+    contextualizer: header+llm
+    contextualizer_params: &llm {max_context_tokens: 80, requests_per_minute: 20}
+    collections: [northwind, engineering]
+
+  - name: semantic-best-header+llm
+    best_of: [semantic-p90-b0-header, semantic-p90-b1-header, semantic-p95-b0-header, semantic-p95-b1-header]
+    contextualizer: header+llm
+    contextualizer_params: *llm
+    collections: [northwind, engineering]
+
+  # The embedder comparison (#77): the baseline's chunking, embedded by Qwen3-Embedding-0.6B
+  # through the sentence-transformers extra.
+  - name: window-400-header-qwen3-0.6b
+    chunker: window
+    chunker_params: {chunk_tokens: 400, chunk_overlap: 60}
+    embedder: {provider: sentence_transformers, model: Qwen/Qwen3-Embedding-0.6B}
+
+embedder_comparison: [window-400-header, window-400-header-qwen3-0.6b]
+
+# Free once the indexes exist (#79): on the baseline and the best configuration.
+sweeps:
+  rrf_k: [10, 30, 60, 100]
+  rerank_candidates: [10, 20, 40]
+
+# How many of the best configurations `--answer-eval` asks the answer eval on.
+answer_eval_best: 3

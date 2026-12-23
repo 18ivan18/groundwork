@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from api_helpers import as_user
+from conftest import window_pipelines
 from fastapi import FastAPI
 from httpx import Response
 
@@ -44,10 +45,8 @@ class Harness:
         self.worker = IngestWorker(
             self.jobs,
             self.store,
-            embedder,
             data_dir=data_dir,
-            chunk_tokens=40,
-            chunk_overlap=5,
+            pipelines=window_pipelines(embedder),
             heartbeat_seconds=heartbeat_seconds,
             backoff=lambda _: 0,
         )

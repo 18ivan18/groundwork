@@ -11,7 +11,7 @@ import statistics
 from collections import Counter
 
 from groundwork.config import Settings
-from groundwork.container import build_embedder
+from groundwork.container import Pipelines, build_embedder, settings_index_spec
 from groundwork.domain.models import Chunk, section_label
 from groundwork.ingestion.corpora_bundle import ensure_corpora
 from groundwork.ingestion.corpus import load_corpus
@@ -35,18 +35,13 @@ def main() -> None:
     settings = Settings()
     raw_dir = ensure_corpora(settings)
     embedder = build_embedder(settings)
+    # The window index the settings describe; its header contexts are not needed for sizes.
+    pipeline = Pipelines(settings, embedder)(settings_index_spec(settings, embedder.dimension))
 
     all_chunks: list[tuple[str, Chunk]] = []
     all_sizes: list[int] = []
     for path, meta in load_corpus(raw_dir):
-        chunks = chunk_file(
-            path,
-            meta,
-            path.stem,
-            embedder,
-            chunk_tokens=settings.chunk_tokens,
-            chunk_overlap=settings.chunk_overlap,
-        )
+        chunks = chunk_file(path, meta, path.stem, pipeline)
         sizes = [embedder.count(chunk.text) for chunk in chunks]
         ticker = meta.metadata.get("ticker", path.stem)
         all_chunks.extend((ticker, chunk) for chunk in chunks)

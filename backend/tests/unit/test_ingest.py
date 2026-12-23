@@ -2,11 +2,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from conftest import window_pipeline
 
 from groundwork.domain.models import DocumentMeta, content_hash, make_chunk_id, parse_chunk_id
 from groundwork.ingestion import pipeline
 from groundwork.ingestion.loaders import LoadedDocument
-from groundwork.ingestion.pipeline import ingest_file, prepare_document
+from groundwork.ingestion.pipeline import ingest_file
 from groundwork.retrieval.embedder import FakeEmbedder
 from groundwork.retrieval.memory_store import MemoryStore, memory_index
 
@@ -40,7 +41,7 @@ class RecordingEmbedder(FakeEmbedder):
 async def ingest(
     path: Path, embedder: FakeEmbedder, store: MemoryStore
 ) -> tuple[str | None, int, bool]:
-    result = await ingest_file(path, META, embedder, store, chunk_tokens=100, chunk_overlap=10)
+    result = await ingest_file(path, META, window_pipeline(embedder), store)
     return result.doc_id, result.chunks, result.skipped
 
 
@@ -118,18 +119,14 @@ def test_content_hash_is_the_sha256_and_chunk_ids_round_trip() -> None:
     assert parse_chunk_id("42:7") == ("42", 7)
 
 
-def test_prepare_reports_progress_per_embedding_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_prepare_reports_progress_per_embedding_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(pipeline, "EMBED_BATCH", 2)
     shares: list[float] = []
 
-    prepared = prepare_document(
-        LoadedDocument(TEXT),
-        META,
-        "doc",
-        FakeEmbedder(),
-        chunk_tokens=100,
-        chunk_overlap=10,
-        on_progress=shares.append,
+    prepared = await window_pipeline().prepare(
+        LoadedDocument(TEXT), META, "doc", on_progress=shares.append
     )
 
     assert len(prepared.embeddings) == len(prepared.chunks) > 2
@@ -139,17 +136,11 @@ def test_prepare_reports_progress_per_embedding_batch(monkeypatch: pytest.Monkey
     assert len(shares) == 1 + -(-len(prepared.chunks) // 2)
 
 
-def test_prepare_returns_no_chunks_for_too_little_text() -> None:
+async def test_prepare_returns_no_chunks_for_too_little_text() -> None:
     progress: list[float] = []
 
-    prepared = prepare_document(
-        LoadedDocument("Too short."),
-        META,
-        "doc",
-        FakeEmbedder(),
-        chunk_tokens=100,
-        chunk_overlap=10,
-        on_progress=progress.append,
+    prepared = await window_pipeline().prepare(
+        LoadedDocument("Too short."), META, "doc", on_progress=progress.append
     )
 
     assert (prepared.chunks, prepared.embeddings, progress) == ([], [], [])
