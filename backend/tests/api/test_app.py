@@ -72,6 +72,10 @@ def test_openapi_lists_the_routes_and_the_502(app: FastAPI) -> None:
         "/api/lab/documents",
         "/api/lab/chunks",
         "/api/lab/compare",
+        "/api/lab/evals",
+        "/api/lab/evals/{run}",
+        "/api/lab/labels",
+        "/api/lab/prompts",
     }
     assert "502" in schema["paths"]["/api/ask"]["post"]["responses"]
 

@@ -1,16 +1,24 @@
 import { createRoute, redirect, type SearchSchemaInput } from "@tanstack/react-router";
 
 import { AdminOnly } from "@/app/AdminOnly";
-import { ScreenPlaceholder } from "@/components/ScreenPlaceholder";
 import { ChunksPage } from "@/screens/lab/ChunksPage";
 import { ComparePage } from "@/screens/lab/ComparePage";
+import { EvalsPage } from "@/screens/lab/EvalsPage";
 import { IndexesPage } from "@/screens/lab/IndexesPage";
+import { LabellingPage } from "@/screens/lab/LabellingPage";
+import { PromptsPage } from "@/screens/lab/PromptsPage";
 
 import {
   parseChunksSearch,
   parseCompareSearch,
+  parseEvalsSearch,
+  parseLabellingSearch,
+  parsePromptsSearch,
   type ChunksSearch,
   type CompareSearch,
+  type EvalsSearch,
+  type LabellingSearch,
+  type PromptsSearch,
 } from "./labSearch";
 import { rootRoute } from "./root";
 
@@ -28,16 +36,6 @@ export const labIndexRoute = createRoute({
     throw redirect({ to: "/lab/indexes", replace: true });
   },
 });
-
-function labPage<TPath extends string>(path: TPath, title: string, milestone: string, description: string) {
-  return createRoute({
-    getParentRoute: () => labRoute,
-    path,
-    component: () => (
-      <ScreenPlaceholder title={title} milestone={milestone} description={description} />
-    ),
-  });
-}
 
 export const labIndexesRoute = createRoute({
   getParentRoute: () => labRoute,
@@ -58,21 +56,24 @@ export const labChunksRoute = createRoute({
   validateSearch: (raw: ChunksSearch & SearchSchemaInput) => parseChunksSearch(raw),
   component: ChunksPage,
 });
-export const labEvalsRoute = labPage(
-  "evals",
-  "Evaluations",
-  "M7",
-  "Runs by index, prompt and model; failures with labels.",
-);
-export const labLabellingRoute = labPage(
-  "labelling",
-  "Labelling",
-  "M7",
-  "Keyboard-first claim labelling for judge calibration.",
-);
-export const labPromptsRoute = labPage(
-  "prompts",
-  "Prompts",
-  "M7",
-  "Versions, diff and eval scores per version.",
-);
+
+export const labEvalsRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "evals",
+  validateSearch: (raw: EvalsSearch & SearchSchemaInput) => parseEvalsSearch(raw),
+  component: EvalsPage,
+});
+
+export const labLabellingRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "labelling",
+  validateSearch: (raw: LabellingSearch & SearchSchemaInput) => parseLabellingSearch(raw),
+  component: LabellingPage,
+});
+
+export const labPromptsRoute = createRoute({
+  getParentRoute: () => labRoute,
+  path: "prompts",
+  validateSearch: (raw: PromptsSearch & SearchSchemaInput) => parsePromptsSearch(raw),
+  component: PromptsPage,
+});

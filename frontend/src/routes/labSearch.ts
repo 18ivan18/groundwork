@@ -36,3 +36,24 @@ export type ChunksSearch = z.infer<typeof ChunksSearchSchema>;
 export function parseChunksSearch(raw: unknown): ChunksSearch {
   return ChunksSearchSchema.parse(raw);
 }
+
+/** The run whose failures are listed; the newest without one. */
+const EvalsSearchSchema = z.object({ run: text });
+export type EvalsSearch = z.infer<typeof EvalsSearchSchema>;
+export function parseEvalsSearch(raw: unknown): EvalsSearch {
+  return EvalsSearchSchema.parse(raw);
+}
+
+const LabellingSearchSchema = z.object({
+  tab: z.enum(["claims", "failures"]).optional().catch(undefined),
+});
+export type LabellingSearch = z.infer<typeof LabellingSearchSchema>;
+export function parseLabellingSearch(raw: unknown): LabellingSearch {
+  return LabellingSearchSchema.parse(raw);
+}
+
+const PromptsSearchSchema = z.object({ name: text });
+export type PromptsSearch = z.infer<typeof PromptsSearchSchema>;
+export function parsePromptsSearch(raw: unknown): PromptsSearch {
+  return PromptsSearchSchema.parse(raw);
+}

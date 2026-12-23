@@ -81,7 +81,7 @@ EVAL_DIR = Path(__file__).parent
 MATRIX = EVAL_DIR / "chunking_matrix.yaml"
 RECORDS = EVAL_DIR / "chunking_runs" / "lab.jsonl"
 REPORT = EVAL_DIR / "chunking_results.md"
-# Success@k at the answer's depth, the app's top_k.
+# Success@k at the depth every report scores (run_eval.SCORED_K).
 TOP_K = 6
 
 

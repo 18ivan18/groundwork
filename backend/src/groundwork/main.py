@@ -18,6 +18,7 @@ from groundwork.api import (
     routes_config,
     routes_conversations,
     routes_documents,
+    routes_evals,
     routes_health,
     routes_jobs,
     routes_lab,
@@ -231,5 +232,6 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
             module.router, prefix="/api", dependencies=authenticated, responses=unauthenticated
         )
     # Admin only, and for anyone else, signed in or not, exactly an unknown route: no 401.
-    app.include_router(routes_lab.router, prefix="/api", dependencies=[Depends(require_admin)])
+    for lab in (routes_lab, routes_evals):
+        app.include_router(lab.router, prefix="/api", dependencies=[Depends(require_admin)])
     return app

@@ -1,0 +1,88 @@
+# The answer eval and the judge on a sample, against the real models: every night, or by hand.
+# Not on pull requests: it costs tokens and its numbers vary, so it reports and never gates.
+#
+# Needs the repository secret LLM_API_KEY (Groq). Without it the run says so and does nothing.
+name: Nightly eval
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: Questions to ask
+        default: "24"
+
+permissions:
+  contents: read
+
+# Two at once would share one rate limit.
+concurrency: nightly-eval
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: groundwork
+          POSTGRES_PASSWORD: groundwork
+          POSTGRES_DB: groundwork
+        ports: ["5434:5432"]
+        options: >-
+          --health-cmd "pg_isready -U groundwork -d groundwork"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      SAMPLE: ${{ inputs.sample || '24' }}
+    steps:
+      - id: key
+        working-directory: .
+        run: |
+          if [ -n "$LLM_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No LLM_API_KEY secret: the nightly eval did not run."
+          fi
+      - if: steps.key.outputs.present
+        uses: actions/checkout@v7
+      - if: steps.key.outputs.present
+        uses: astral-sh/setup-uv@v10.3.3
+      - if: steps.key.outputs.present
+        run: uv sync --locked
+      - if: steps.key.outputs.present
+        uses: actions/cache@v5
+        with:
+          path: .fastembed
+          key: fastembed-${{ hashFiles('backend/uv.lock') }}
+      - if: steps.key.outputs.present
+        uses: actions/cache@v5
+        with:
+          path: backend/data/raw
+          key: corpora-${{ hashFiles('backend/conf/corpora.lock.json') }}
+      - if: steps.key.outputs.present
+        run: |
+          uv run alembic upgrade head
+          uv run python scripts/ingest.py
+      # Exit status 2 is a rate limit: what was asked before it is still judged and reported.
+      - if: steps.key.outputs.present
+        run: |
+          uv run python eval/run_answer_eval.py ask --run nightly --sample "$SAMPLE" || [ $? -eq 2 ]
+          uv run python eval/run_judge.py judge --run nightly || [ $? -eq 2 ]
+          uv run python eval/run_eval_report.py --run nightly
+          cat eval/evaluation_results.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always() && steps.key.outputs.present
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-eval
+          path: |
+            backend/eval/evaluation_results.md
+            backend/eval/reports/nightly.json
+            backend/eval/answer_runs/nightly.jsonl
+            backend/eval/judge_runs/nightly.jsonl

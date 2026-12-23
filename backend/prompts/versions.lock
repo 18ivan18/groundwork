@@ -9,6 +9,12 @@
   "contextualize": {
     "1": "bc1a2459e7fcb60bf418ca9be6ced28fb35f58249cf9597a92a4d2cced0f42de"
   },
+  "judge-check": {
+    "1": "bff1daf55e3b5e1a9a0ff83ecc455862c9820b6e7f62f9accaa842a38feb6b13"
+  },
+  "judge-split": {
+    "1": "a9488fdad2c3527dcd235fb328de64c54f5fe4dc86e84013ed1101adf0eba255"
+  },
   "rewrite": {
     "1": "23a0204942dac98f9d4070f7dee8ad0441932a9f8f404741586342715c50e1bf"
   }

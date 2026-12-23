@@ -21,6 +21,7 @@ the app's index holds another version's documents. A run on local corpora says s
 
 import argparse
 import asyncio
+import itertools
 import json
 import re
 import statistics
@@ -146,6 +147,7 @@ def passage_record(passage: ScoredPassage) -> Record:
         "chunk_id": passage.chunk.chunk_id,
         "collection": document.collection_id,
         "filename": document.filename,
+        "title": document.title,
         # Kept as in the runs recorded before M1, which name a filing by these two only.
         "ticker": document.metadata.get("ticker"),
         "period_end": document.doc_date.isoformat() if document.doc_date else None,
@@ -163,6 +165,9 @@ def answer_record(question: Question, answer: Answer) -> Record:
         "type": "answer",
         "id": question.id,
         "question": question.question,
+        "collection": question.collection,
+        "question_type": question.type,
+        "user": question.user,
         "answer": answer.text,
         "refusal": answer.refusal,
         "sources": [{"id": s.id, **passage_record(s.passage)} for s in answer.sources],
@@ -298,7 +303,8 @@ def score_record(
     question: Question, question_set: str, record: Record | None, keys: SourceKeys
 ) -> Result:
     target = targets(question)
-    answerable = question.answerable
+    # A restricted question is asked by a user who may not read its documents: refusing is right.
+    answerable = question.answerable and question.type != "restricted"
     empty = Result(
         question.id, question_set, answerable, True, False, None, None, None, None, None, (),
         None, None, None, None, "", (),
@@ -356,6 +362,7 @@ def unanswerable_sets(questions: Sequence[Question]) -> dict[str, list[Question]
     labels = {
         "unanswerable_off_topic": "Off-topic",
         "unanswerable_in_domain": "In-domain unanswerable",
+        "restricted": "Restricted, asked by the wrong user",
     }
     for question in questions:
         label = labels.get(question.type, question.type)
@@ -370,13 +377,13 @@ def score_run(
     keys: SourceKeys,
 ) -> list[Result]:
     latest = latest_records(records)
-    answerable = [q for q in questions if q.answerable]
+    answerable = [q for q in questions if q.answerable and q.type != "restricted"]
     results = []
     for name, positions in question_sets(answerable, formats).items():
         for position in positions:
             question = answerable[position]
             results.append(score_record(question, name, latest.get(question.id), keys))
-    unanswerable = [q for q in questions if q.type in UNANSWERABLE_TYPES]
+    unanswerable = [q for q in questions if q.type in UNANSWERABLE_TYPES or q.type == "restricted"]
     for name, group in unanswerable_sets(unanswerable).items():
         results.extend(score_record(q, name, latest.get(q.id), keys) for q in group)
     return results
@@ -598,6 +605,19 @@ def resume_problem(recorded: Record, header: Record) -> str | None:
     return None
 
 
+def sample_questions(questions: Sequence[Question], size: int) -> list[Question]:
+    """`size` questions, the same ones every time: one of each collection and type in turn, so a
+    small sample still asks a restricted and an unanswerable question."""
+    groups: dict[tuple[str, str], list[Question]] = {}
+    for question in questions:
+        groups.setdefault((question.collection, question.type), []).append(question)
+    # Rare types first within a round; the file's order within a group.
+    queues = [groups[key] for key in sorted(groups, key=lambda key: (len(groups[key]), key))]
+    picked = [q for turn in itertools.zip_longest(*queues) for q in turn if q is not None][:size]
+    chosen = {q.id for q in picked}
+    return [q for q in questions if q.id in chosen]
+
+
 def default_run_name(model: str) -> str:
     slug = re.sub(r"[^a-z0-9.]+", "-", model.lower()).strip("-")
     return f"{datetime.now(UTC).date().isoformat()}-{slug}"
@@ -671,6 +691,11 @@ def main() -> None:
         help="With ask: search this index of the eval database (eval/run_chunking_lab.py), not "
         "the app's active one.",
     )
+    parser.add_argument(
+        "--sample",
+        type=int,
+        help="Ask only this many questions, spread over collections and types: the nightly run.",
+    )
     parser.add_argument("--tokens-per-minute", type=int, default=DEFAULT_TOKENS_PER_MINUTE)
     parser.add_argument(
         "--fallback",
@@ -687,6 +712,8 @@ def main() -> None:
         if unknown := wanted - {q.collection for q in questions}:
             sys.exit(f"No questions for {', '.join(sorted(unknown))}.")
         questions = [q for q in questions if q.collection in wanted]
+    if args.sample:
+        questions = sample_questions(questions, args.sample)
     raw_dir = ensure_corpora(settings)
     version = corpora_version(raw_dir)
     entries = corpus_entries(raw_dir, eval_collections(questions))

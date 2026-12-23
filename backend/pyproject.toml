@@ -43,6 +43,9 @@ dev = [
     "ruff>=0.17.4",
     "types-pyyaml>=6.0.12.20261113",
 ]
+# Only for eval/run_ragas.py (D26): it brings LangChain, so it is never installed by default and
+# never in the Docker image, whose `uv sync --no-dev` installs no group.
+ragas = ["ragas>=0.4.4"]
 
 [tool.ruff]
 line-length = 100
@@ -67,6 +70,12 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["sentence_transformers.*"]
 ignore_missing_imports = true
+
+# Optional: only in the ragas group.
+[[tool.mypy.overrides]]
+module = ["ragas.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

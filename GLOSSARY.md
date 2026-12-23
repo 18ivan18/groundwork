@@ -42,3 +42,19 @@ _Avoid_: test data, benchmark, golden set
 **Test fixture**:
 A small file that a unit test reads, independent of any corpus.
 _Avoid_: test data, sample corpus
+
+**Claim**:
+One checkable statement of an answer, with the passages it cites.
+_Avoid_: sentence, fact
+
+**Judge**:
+The model that decides whether a claim's cited passages support it. Its scores count only once it is calibrated.
+_Avoid_: grader, evaluator
+
+**Calibration**:
+Comparing the judge's verdicts with a person's labels of the same claims.
+_Avoid_: tuning, validation
+
+**Failure label**:
+The one cause a person gives a wrong answer, from a fixed list. A computed suggestion is not a label.
+_Avoid_: error type, tag

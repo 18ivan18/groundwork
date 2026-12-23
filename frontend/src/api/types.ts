@@ -22,6 +22,13 @@ import type {
   LabChunkStatsSchema,
   LabDocumentSchema,
   LabIndexSchema,
+  EvalResultSchema,
+  EvalRunDetailSchema,
+  EvalRunSchema,
+  LabelClaimSchema,
+  LabelFailureSchema,
+  LabelQueueSchema,
+  PromptFamilySchema,
   LabIndexStatusSchema,
   HealthSchema,
   JobSchema,
@@ -177,4 +184,21 @@ export interface CompareRequest {
   /** A pattern the evidence passage matches. */
   evidence?: string;
   top_k?: number;
+}
+
+export type EvalRun = z.infer<typeof EvalRunSchema>;
+export type EvalResult = z.infer<typeof EvalResultSchema>;
+export type EvalRunDetail = z.infer<typeof EvalRunDetailSchema>;
+export type LabelClaim = z.infer<typeof LabelClaimSchema>;
+export type LabelFailure = z.infer<typeof LabelFailureSchema>;
+export type LabelQueue = z.infer<typeof LabelQueueSchema>;
+export type PromptFamily = z.infer<typeof PromptFamilySchema>;
+
+export interface LabelRequest {
+  kind: "claim" | "failure";
+  run: string;
+  question_id: string;
+  claim?: string;
+  label: string;
+  note?: string;
 }

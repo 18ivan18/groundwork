@@ -137,7 +137,7 @@ flowchart TD
         Q --> K[BM25 search, top 20]
         D --> R[Reciprocal Rank Fusion, top 20]
         K --> R
-        R --> RR[Cross-encoder re-ranker, top 6]
+        R --> RR[Cross-encoder re-ranker, top 8]
         RR --> G{Relevance gate}
         D -. best dense similarity among the candidates .-> G
         G -- too low --> N[No answer written]
@@ -209,7 +209,8 @@ about 0.5 s more per search. It reaches the most that 20 candidates allow: the o
 not in the fused top 20, or not found at all. The model comparison is in
 [decisions.md](backend/eval/decisions.md) under "Re-ranker".
 
-**Tuned:** `CHUNK_TOKENS` stayed at 400, `TOP_K` at 6 and `MIN_RELEVANCE` became 0.58. Adding the
+**Tuned:** `CHUNK_TOKENS` stayed at 400, `TOP_K` at 6 (8 since M7, see
+[docs/EVALUATION.md](docs/EVALUATION.md)) and `MIN_RELEVANCE` became 0.58. Adding the
 indexing header raised hybrid R@6 from 0.76 to 0.86, measured when only the TXT filings were
 indexed, so it is not comparable with the table above.
 

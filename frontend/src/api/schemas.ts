@@ -337,3 +337,93 @@ export const CompareSideSchema = z.object({
 });
 
 export const CompareResponseSchema = z.object({ a: CompareSideSchema, b: CompareSideSchema });
+
+// --- Evaluation (lab, admin only) ------------------------------------------------------------
+
+export const EvalGroupSchema = z.object({
+  collection: z.string(),
+  type: z.string(),
+  questions: z.number(),
+  correct: z.number(),
+  refused: z.number(),
+  errors: z.number(),
+  context_precision: z.number().nullable(),
+  context_recall: z.number().nullable(),
+});
+
+export const EvalRunSchema = z.object({
+  run: z.string(),
+  started_at: z.string(),
+  index: z.string().nullable(),
+  prompt_version: z.string(),
+  model: z.string(),
+  corpora_version: z.string().nullable(),
+  asked: z.number(),
+  questions: z.number(),
+  correct: z.number(),
+  cost_usd: z.number().nullable(),
+  judged_claims: z.number(),
+  calibrated: z.boolean(),
+  /** Null until the judge is calibrated against hand labels. */
+  faithfulness: z.number().nullable(),
+  citation_precision: z.number().nullable(),
+  groups: z.array(EvalGroupSchema),
+});
+export const EvalRunListSchema = z.array(EvalRunSchema);
+
+export const EvalResultSchema = z.object({
+  id: z.string(),
+  collection: z.string(),
+  type: z.string(),
+  question: z.string(),
+  answer: z.string(),
+  refusal: z.string().nullable(),
+  error: z.string().nullable(),
+  correct: z.boolean(),
+  missing_facts: z.array(z.string()),
+  context_recall: z.number().nullable(),
+  suggested_failure: z.string().nullable(),
+  label: z.string().nullable(),
+});
+export const EvalRunDetailSchema = EvalRunSchema.extend({ results: z.array(EvalResultSchema) });
+
+export const LabelClaimSchema = z.object({
+  run: z.string(),
+  question_id: z.string(),
+  question: z.string(),
+  claim: z.string(),
+  passages: z.array(
+    z.object({ id: z.number(), title: z.string(), section: z.string(), text: z.string() }),
+  ),
+  label: z.string().nullable(),
+  note: z.string(),
+  /** Null until the claim is labelled, so the verdict can't bias the label. */
+  judge: z.object({ label: z.string(), reason: z.string() }).nullable(),
+});
+
+export const LabelFailureSchema = z.object({
+  run: z.string(),
+  question_id: z.string(),
+  question: z.string(),
+  collection: z.string(),
+  type: z.string(),
+  answer: z.string(),
+  refusal: z.string().nullable(),
+  missing_facts: z.array(z.string()),
+  context_recall: z.number().nullable(),
+  suggested: z.string(),
+  label: z.string().nullable(),
+  note: z.string(),
+});
+
+export const LabelQueueSchema = z.object({
+  claims: z.array(LabelClaimSchema),
+  failures: z.array(LabelFailureSchema),
+});
+
+export const PromptFamilySchema = z.object({
+  name: z.string(),
+  /** Newest first; the newest is in use. */
+  versions: z.array(z.object({ version: z.number(), description: z.string(), text: z.string() })),
+});
+export const PromptFamilyListSchema = z.array(PromptFamilySchema);
