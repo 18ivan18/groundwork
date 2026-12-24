@@ -424,11 +424,11 @@ export function listTickets(): Promise<Approval[]> {
 }
 
 /** Nothing is created. The run ends, and the draft is kept with the reason. */
-export function rejectRun(threadId: string, reason: string): Promise<Approval> {
+export function rejectRun(approval: Approval, reason: string): Promise<Approval> {
   return request(
-    `/agent/${id(threadId)}/reject`,
+    `/agent/${id(approval.thread_id)}/reject`,
     ApprovalSchema,
-    jsonBody("POST", { reason: reason || null }),
+    jsonBody("POST", { approval_id: approval.id, reason: reason || null }),
   );
 }
 
@@ -493,15 +493,16 @@ export function askStream(
 /**
  * Approve what a paused run asks to do, with the draft as edited, and yield the rest of the run:
  * `approved`, then events as `askStream` yields them. The server finishes the run even if this
- * stops reading. Throws an ApiError, and nothing is created, when the user may not decide it or
+ * stops reading. An admin deciding another user's ticket gets only `approved`. Throws an ApiError, and nothing is created, when the user may not decide it or
  * it was decided already.
  */
 export function approveStream(
-  threadId: string,
+  approval: Approval,
   draft: Record<string, string>,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  return eventStream(`/agent/${id(threadId)}/approve`, { draft }, signal);
+  const path = `/agent/${id(approval.thread_id)}/approve`;
+  return eventStream(path, { approval_id: approval.id, draft }, signal);
 }
 
 async function* eventStream(

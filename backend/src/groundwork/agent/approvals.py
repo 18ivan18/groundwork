@@ -2,7 +2,9 @@
 
 This is the only code that writes a ticket or a memory. `approve` records the decision and writes
 in one transaction, so nothing is created without an approval, and an approval creates one thing
-once however often it is sent. A rejected draft stays here with its reason and is never written.
+once however often it is sent. The same transaction writes the outcome into the run's answer, which
+the resumed run then replaces: if the API stops first, the answer still says what was created. A
+rejected draft stays here with its reason and is never written.
 
 Who may decide: the user the run belongs to, and an admin for tickets. A memory is personal, so
 only its user decides. For anyone else the approval does not exist (None), as a missing one.
@@ -143,14 +145,14 @@ class ApprovalStore:
                         self._model,
                     ),
                 )
-            return await _read(connection, approval.id)
+            return await _decided(connection, approval)
 
     async def reject(self, approval: Approval, *, by: User, reason: str | None) -> Approval:
         """Raises AlreadyDecidedError."""
         _check(by, approval)
         async with self._pool.connection() as connection, connection.transaction():
             await _decide(connection, approval.id, "rejected", by.user_id, reason=reason)
-            return await _read(connection, approval.id)
+            return await _decided(connection, approval)
 
     async def tickets(self, user: User) -> Approvals:
         """Every ticket drafted for `user`, whatever became of it, newest first; an admin's list
@@ -206,6 +208,19 @@ async def _decide(
     )
     if cursor.rowcount == 0:
         raise AlreadyDecidedError("This was already approved or rejected.")
+
+
+async def _decided(connection: Any, approval: Approval) -> Approval:
+    """The approval as decided, once its run's answer says what came of it."""
+    cursor = await connection.execute(
+        f"SELECT {_COLUMNS} {_FROM} WHERE a.thread_id = %s ORDER BY a.id", (approval.thread_id,)
+    )
+    every = [_approval(row) for row in await cursor.fetchall()]
+    await connection.execute(
+        "UPDATE messages SET content = %s WHERE id = %s",
+        (outcome_text(every), approval.message_id),
+    )
+    return next(each for each in every if each.id == approval.id)
 
 
 async def _read(connection: Any, approval_id: int) -> Approval:

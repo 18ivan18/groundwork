@@ -13,6 +13,7 @@ const TICKET = {
 };
 const WAITING = makeApproval();
 const CREATED = makeApproval({
+  id: 12,
   thread_id: "t-2",
   status: "approved",
   ticket_id: 42,
@@ -21,6 +22,7 @@ const CREATED = makeApproval({
   decided_at: "2026-03-03T10:00:00Z",
 });
 const REJECTED = makeApproval({
+  id: 13,
   thread_id: "t-3",
   status: "rejected",
   ticket: { ...TICKET, title: "Share the leave policy" },
@@ -85,6 +87,28 @@ describe("tickets", () => {
     expect(await screen.findByText("7")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Ticket for approval" })).toBeNull();
     expect(requestsTo(fetchMock, "/api/agent/t-1/approve")).toHaveLength(1);
+  });
+
+  it("shows the next draft of the same run, not the one before it", async () => {
+    let list: Approval[] = [WAITING];
+    const stream = liveStream();
+    mockApi({
+      "GET /api/tickets": () => list,
+      "POST /api/agent/t-1/approve": () => {
+        const next = makeApproval({ id: 14, ticket: { ...TICKET, title: "Tell finance" } });
+        const decided = { ...WAITING, status: "approved" as const, ticket_id: 7, decided_by: "hana" };
+        list = [next, decided];
+        stream.send("approved", decided);
+        return stream.response;
+      },
+    });
+    await renderApp("/tickets");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Approve and create" }));
+
+    await screen.findByRole("cell", { name: "Tell finance" });
+    const card = screen.getByRole("region", { name: "Ticket for approval" });
+    expect(within(card).getByText("Tell finance")).toBeTruthy();
   });
 
   it("explains itself when there are none", async () => {

@@ -180,6 +180,8 @@ export const TicketDraftSchema = z.object({
 
 /** What a paused run asks to do, or what became of it. Nothing exists unless it is approved. */
 export const ApprovalSchema = z.object({
+  /** Names this request when deciding: a run may ask more than once. */
+  id: z.number(),
   thread_id: z.string(),
   kind: z.enum(["ticket", "memory"]),
   status: z.enum(["pending", "approved", "rejected"]),

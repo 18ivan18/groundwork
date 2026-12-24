@@ -161,6 +161,7 @@ export function makeConversation(overrides: Partial<Conversation> = {}): Convers
 /** A ticket that waits for hana's decision. */
 export function makeApproval(overrides: Partial<Approval> = {}): Approval {
   return {
+    id: 11,
     thread_id: "t-1",
     kind: "ticket",
     status: "pending",

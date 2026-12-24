@@ -75,6 +75,7 @@ def approval_response(approval: Approval, *, user_id: str) -> ApprovalResponse:
     """As `user_id` sees it. An admin sees others' tickets, not their conversations."""
     ticket = approval.kind == "ticket"
     return ApprovalResponse(
+        id=approval.id,
         thread_id=approval.thread_id,
         kind=approval.kind,
         status=approval.status,

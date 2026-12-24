@@ -42,9 +42,9 @@ export function TurnView({ turn, onSelectSource, onRetry, onApprove, onReject }:
           paused={turn.status === "paused"}
         />
       )}
-      {turn.approvals.map((approval, index) => (
+      {turn.approvals.map((approval) => (
         <ApprovalCard
-          key={index}
+          key={approval.id}
           approval={approval}
           onApprove={(draft) => onApprove(turn, draft)}
           onReject={(reason) => onReject(turn, reason)}

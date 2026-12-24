@@ -309,6 +309,11 @@ class MemoryStore:
             return None
         return stored.document, len(items)
 
+    async def sections(self, doc_id: str, *, access: Access) -> list[tuple[int, tuple[str, ...]]]:
+        if await self.document(doc_id, access=access) is None:
+            return []
+        return [(n, chunk.section_path) for n, (chunk, _) in enumerate(self._data.chunks[doc_id])]
+
     async def document_indexes(self, doc_id: str) -> list[str]:
         return [self._index.name] if self._data.chunks.get(doc_id) else []
 

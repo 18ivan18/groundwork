@@ -607,6 +607,7 @@ describe("chat: a run that waits for approval", () => {
     expect(sent).toBeTruthy();
     const body = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/approve"))?.[1]?.body;
     expect(JSON.parse(String(body))).toEqual({
+      approval_id: 11,
       draft: { ...makeApproval().ticket, title: "Raise both limits", priority: "high" },
     });
     // Shown once, in its place, with the call that had been waiting.
@@ -645,7 +646,7 @@ describe("chat: a run that waits for approval", () => {
     expect(screen.getByText(/rejected by alice · “Not my call”/)).toBeTruthy();
     expect(question().disabled).toBe(false);
     const body = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/reject"))?.[1]?.body;
-    expect(JSON.parse(String(body))).toEqual({ reason: "Not my call" });
+    expect(JSON.parse(String(body))).toEqual({ approval_id: 11, reason: "Not my call" });
   });
 
   it("does not offer to ask again when the connection is lost after approving", async () => {

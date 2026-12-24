@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { Tag } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { getLabelQueue, saveLabel } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
@@ -69,6 +69,7 @@ function LabelForm({
   const [note, setNote] = useState(item.note);
   const noteId = useId();
   const groupName = useId();
+  const choices = useRef<HTMLFieldSetElement>(null);
   const save = useMutation({
     mutationFn: (chosen: string) => saveLabel({ ...item.request, label: chosen, note }),
     onSuccess: async () => {
@@ -85,7 +86,10 @@ function LabelForm({
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       if (isTyping(event.target) && !radio) return;
       const value = values[Number(event.key) - 1];
-      if (value) setLabel(value);
+      if (!value) return;
+      setLabel(value);
+      // Enter saves only from inside the form.
+      choices.current?.querySelector<HTMLInputElement>(`input[value="${value}"]`)?.focus();
     }
     window.addEventListener("keydown", choose);
     return () => window.removeEventListener("keydown", choose);
@@ -99,7 +103,7 @@ function LabelForm({
         if (label && !save.isPending) save.mutate(label);
       }}
     >
-      <fieldset className="flex flex-wrap gap-2">
+      <fieldset ref={choices} className="flex flex-wrap gap-2">
         <legend className={`${FIELD_LABEL} mb-1.5`}>{legend}</legend>
         {Object.entries(options).map(([value, text], position) => (
           <label

@@ -10,7 +10,7 @@ from answer_metrics import context_precision, context_recall, leaked, suggest_fa
 from judge import UNCITED, CheckedClaim, Judge, citation_precision, faithfulness
 from run_answer_eval import SourceKeys, sample_questions
 from run_eval import Question
-from run_eval_report import build_report, markdown
+from run_eval_report import build_report, markdown, question_result
 from run_judge import calibration_report, model_family
 
 from groundwork.domain.models import DocumentMeta
@@ -160,6 +160,27 @@ def test_the_sample_is_stable_and_holds_the_doubtful_claims() -> None:
     assert calibration_sample(list(reversed(claims)), 10) == sample
 
 
+def test_a_new_judge_run_keeps_the_labelled_claims_in_the_sample() -> None:
+    claims = [claim(f"s{i}") for i in range(20)] + [claim(f"u{i}", "partial") for i in range(5)]
+    labelled = {c.key for c in calibration_sample(claims, 10)}
+    later = [*claims, *(claim(f"n{i}", ["supported", "partial"][i % 2]) for i in range(50))]
+
+    assert not labelled <= {c.key for c in calibration_sample(later, 10)}
+    assert {c.key for c in calibration_sample(later, 10, labelled)} == labelled
+    some = set(sorted(labelled)[:4])
+    sample = calibration_sample(later, 10, some)
+    assert some <= {c.key for c in sample}
+    assert (len(sample), sum(c.label == "partial" for c in sample)) == (10, 5)
+
+
+def test_a_claim_stated_twice_is_labelled_and_counted_once() -> None:
+    claims = [claim("a", "unsupported", ()), claim("a"), claim("a", "partial"), claim("b")]
+
+    assert sorted(c.claim for c in calibration_sample(claims, 10)) == ["a", "b"]
+    result = agreement(claims, [hand("a", "supported")])
+    assert (result.total, result.confusion) == (1, {("supported", "supported"): 1})
+
+
 def test_the_newest_judgement_of_a_question_counts(tmp_path: Path) -> None:
     def record(text: str) -> dict[str, Any]:
         checked = {
@@ -250,6 +271,22 @@ def test_a_failure_s_suggestion_follows_the_evidence() -> None:
     off_topic = question(type="unanswerable_off_topic", documents=(), evidence=())
     assert suggest(off_topic, record()) == "failed_to_abstain"
     assert suggest(question(type="restricted"), record()) == "failed_to_abstain"
+
+
+def test_an_uncalibrated_judge_s_verdict_is_not_in_a_question_s_result() -> None:
+    answer = record(
+        type="answer", question="?", answer="alpha beta [1]", input_tokens=1, output_tokens=1,
+        retrieval_ms=1, generation_ms=1, model="m",
+        retrieved=[passage("alpha beta")], sources=[passage("alpha beta")],
+    )  # fmt: skip
+    doubtful = [claim("a", "partial")]
+    asked = question(expected=("alpha",))
+
+    held = question_result(asked, answer, KEYS, doubtful, calibrated=False)
+    shown = question_result(asked, answer, KEYS, doubtful, calibrated=True)
+
+    assert (held["suggested_failure"], held["unfaithful_claims"]) == (None, None)
+    assert (shown["suggested_failure"], shown["unfaithful_claims"]) == ("unfaithful_claim", 1)
 
 
 def test_a_restricted_document_among_the_passages_is_a_leak() -> None:

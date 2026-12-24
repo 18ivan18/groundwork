@@ -207,13 +207,15 @@ def main() -> None:
         asyncio.run(export_labels())
         return
     claims = all_judged(args.run)
-    result = agreement(claims, load_labels(LABELS["claim"]))
+    labels = load_labels(LABELS["claim"])
+    result = agreement(claims, labels)
     print(calibration_report(result))
     if is_calibrated(result):
         print(f"\nFaithfulness {faithfulness(claims):.2f} over {len(claims)} claims, ", end="")
         print(f"citation precision {citation_precision(claims):.2f}.")
     else:
-        print(f"\n{len(calibration_sample(claims))} claims are in the sample to label.")
+        sample = calibration_sample(claims, labelled={label.key for label in labels})
+        print(f"\n{len(sample)} claims are in the sample to label.")
 
 
 if __name__ == "__main__":

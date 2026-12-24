@@ -124,9 +124,10 @@ export function useChat(initial: string | null = null) {
   /** Approve the draft a paused turn waits on, and show the rest of its run. Rejects when the
    * server refuses: nothing was created, and the turn still waits. */
   async function approve(turn: Turn, draft: Record<string, string>) {
-    const threadId = turn.approvals.at(-1)?.thread_id ?? "";
+    const waiting = turn.approvals.at(-1);
+    if (!waiting) return;
     const controller = new AbortController();
-    const events = approveStream(threadId, draft, controller.signal);
+    const events = approveStream(waiting, draft, controller.signal);
     // The first event comes once the approval is stored; before it, a refusal throws.
     const first = await events.next();
     stream.current = { controller, key: turn.key };
@@ -143,7 +144,9 @@ export function useChat(initial: string | null = null) {
   }
 
   async function reject(turn: Turn, reason: string) {
-    const rejected = await rejectRun(turn.approvals.at(-1)?.thread_id ?? "", reason);
+    const waiting = turn.approvals.at(-1);
+    if (!waiting) return;
+    const rejected = await rejectRun(waiting, reason);
     takeOver(turn);
     update(turn.key, (current) => rejectTurn(current, rejected));
     refreshLists();

@@ -42,7 +42,7 @@ export function TicketsPage() {
     try {
       // The first event says the ticket exists. The server finishes the run without a reader, and
       // its answer waits in the conversation.
-      for await (const event of approveStream(ticket.thread_id, draft)) {
+      for await (const event of approveStream(ticket, draft)) {
         if (event.type === "approved") break;
       }
     } finally {
@@ -52,7 +52,7 @@ export function TicketsPage() {
 
   async function reject(ticket: Approval, reason: string) {
     try {
-      await rejectRun(ticket.thread_id, reason);
+      await rejectRun(ticket, reason);
     } finally {
       await refresh();
     }
@@ -85,7 +85,7 @@ export function TicketsPage() {
         .filter((ticket) => ticket.status === "pending")
         .map((ticket) => (
           <ApprovalCard
-            key={ticket.thread_id}
+            key={ticket.id}
             approval={ticket}
             onApprove={(draft) => approve(ticket, draft)}
             onReject={(reason) => reject(ticket, reason)}
@@ -167,10 +167,10 @@ function TicketTable({ tickets }: { tickets: Approval[] }) {
           </tr>
         </thead>
         <tbody>
-          {tickets.map((ticket, index) => {
+          {tickets.map((ticket) => {
             const { label, className } = STATUSES[ticket.status];
             return (
-              <tr key={index} className="group">
+              <tr key={ticket.id} className="group">
                 <td className={`${TD} font-mono`}>{ticket.ticket_id ?? "—"}</td>
                 <td className={TD}>{ticket.ticket?.title}</td>
                 <td className={TD}>{ticket.ticket && priorityLabel(ticket.ticket.priority)}</td>

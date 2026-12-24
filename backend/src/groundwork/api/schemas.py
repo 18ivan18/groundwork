@@ -445,6 +445,7 @@ class TicketDraft(BaseModel):
 class ApprovalResponse(BaseModel):
     """What a paused run asks to do, or what became of it."""
 
+    id: int = Field(description="Names this request when deciding: a run may ask more than once.")
     thread_id: str = Field(description="The run, for its `approve` and `reject` routes.")
     kind: Literal["ticket", "memory"] = Field(description="What approving it creates.")
     status: Literal["pending", "approved", "rejected"] = Field(
@@ -466,6 +467,7 @@ class ApprovalResponse(BaseModel):
 class ApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    approval_id: int = Field(description="The `id` of the approval the user was shown.")
     draft: dict[str, str] | None = Field(
         default=None,
         description="The whole draft as edited: `title`, `body` and `priority` for a ticket, "
@@ -476,6 +478,7 @@ class ApproveRequest(BaseModel):
 class RejectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    approval_id: int = Field(description="The `id` of the approval the user was shown.")
     reason: str | None = Field(default=None, max_length=500, description="Kept with the draft.")
 
 

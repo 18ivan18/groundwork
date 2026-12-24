@@ -72,7 +72,7 @@
    "missing_facts": [
     "8,568"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.0009715400000000001
   },
@@ -88,7 +88,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00097102
   },
@@ -104,7 +104,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00111926
   },
@@ -120,7 +120,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011393
   },
@@ -136,8 +136,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 2,
-   "suggested_failure": "unfaithful_claim",
+   "unfaithful_claims": null,
+   "suggested_failure": null,
    "cost_usd": 0.00123277
   },
   {
@@ -152,7 +152,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00114301
   },
@@ -168,7 +168,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "bad_citation",
    "cost_usd": 0.0009074100000000001
   },
@@ -184,7 +184,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0010599300000000002
   },
@@ -200,7 +200,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011639
   },
@@ -216,7 +216,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0012811100000000002
   },
@@ -232,7 +232,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0013648400000000002
   },
@@ -250,7 +250,7 @@
    "missing_facts": [
     "has not paid cash dividends|not paid any cash dividends|no cash dividends|never paid"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "generation_error",
    "cost_usd": 0.00122021
   },
@@ -266,7 +266,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0014217200000000002
   },
@@ -282,7 +282,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00112718
   },
@@ -298,7 +298,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00089355
   },
@@ -314,7 +314,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011100700000000001
   },
@@ -330,7 +330,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00108231
   },
@@ -346,7 +346,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011258400000000001
   },
@@ -364,7 +364,7 @@
    "missing_facts": [
     "3dfx"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.0010854600000000001
   },
@@ -380,7 +380,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011260600000000001
   },
@@ -396,7 +396,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "bad_citation",
    "cost_usd": 0.0012457100000000001
   },
@@ -412,8 +412,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 1,
-   "suggested_failure": "unfaithful_claim",
+   "unfaithful_claims": null,
+   "suggested_failure": null,
    "cost_usd": 0.0010652699999999999
   },
   {
@@ -428,7 +428,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00116882
   },
@@ -444,7 +444,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00109318
   },
@@ -460,8 +460,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 2,
-   "suggested_failure": "unfaithful_claim",
+   "unfaithful_claims": null,
+   "suggested_failure": null,
    "cost_usd": 0.0009701
   },
   {
@@ -476,7 +476,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011702799999999999
   },
@@ -492,8 +492,8 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 2,
-   "suggested_failure": "unfaithful_claim",
+   "unfaithful_claims": null,
+   "suggested_failure": null,
    "cost_usd": 0.0011321200000000001
   },
   {
@@ -508,7 +508,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00101318
   },
@@ -524,7 +524,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0012131599999999998
   },
@@ -542,7 +542,7 @@
    "missing_facts": [
     "223,000"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.00106447
   },
@@ -558,7 +558,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00109153
   },
@@ -574,7 +574,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00112867
   },
@@ -590,7 +590,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00100767
   },
@@ -608,7 +608,7 @@
    "missing_facts": [
     "133,749|133\\.7\\d* ?billion"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.0009718500000000001
   },
@@ -624,7 +624,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00105321
   },
@@ -640,7 +640,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0009984000000000002
   },
@@ -656,7 +656,7 @@
    "context_recall": 0.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "bad_citation",
    "cost_usd": 0.00124342
   },
@@ -672,7 +672,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0010221
   },
@@ -688,7 +688,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00111343
   },
@@ -704,7 +704,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0012336100000000002
   },
@@ -723,7 +723,7 @@
     "22 ?(?:%|percent)",
     "14 ?(?:%|percent)"
    ],
-   "unfaithful_claims": 1,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.00122838
   },
@@ -739,7 +739,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011472400000000001
   },
@@ -755,7 +755,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00113641
   },
@@ -771,7 +771,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0011186400000000002
   },
@@ -787,7 +787,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00106975
   },
@@ -803,7 +803,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": null
   },
@@ -819,7 +819,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": null
   },
@@ -835,7 +835,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": null
   },
@@ -851,7 +851,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0009358600000000001
   },
@@ -867,7 +867,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00101059
   },
@@ -883,7 +883,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00102531
   },
@@ -899,7 +899,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00095137
   },
@@ -915,7 +915,7 @@
    "context_recall": null,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00097959
   },
@@ -933,7 +933,7 @@
    "missing_facts": [
     "\\b6\\b|six"
    ],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": "retrieval_miss",
    "cost_usd": 0.00091363
   },
@@ -949,7 +949,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0008038700000000001
   },
@@ -965,7 +965,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00074284
   },
@@ -981,7 +981,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0007521299999999999
   },
@@ -997,7 +997,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0004895
   },
@@ -1013,7 +1013,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00055345
   },
@@ -1029,7 +1029,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0008315600000000001
   },
@@ -1045,7 +1045,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.0009427700000000001
   },
@@ -1061,7 +1061,7 @@
    "context_recall": 1.0,
    "correct": true,
    "missing_facts": [],
-   "unfaithful_claims": 0,
+   "unfaithful_claims": null,
    "suggested_failure": null,
    "cost_usd": 0.00067436
   }

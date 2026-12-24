@@ -411,7 +411,8 @@ class ChatService:
                             )
                         case AgentPaused(thread_id, request, answer, steps):
                             _, usage = _costs(answer, steps)
-                            await self._finish(message_id, self._render(answer), usage.to_json())
+                            # Before the answer is emptied: a stop between the two leaves one
+                            # that waits, never a blank one.
                             approval = await self._approvals.create(
                                 thread_id,
                                 request.kind,
@@ -420,6 +421,7 @@ class ChatService:
                                 conversation_id=approved.conversation_id,
                                 message_id=message_id,
                             )
+                            await self._finish(message_id, self._render(answer), usage.to_json())
                             yield Paused(message_id, approval, None, steps)
                         case _:
                             yield event

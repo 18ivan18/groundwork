@@ -73,10 +73,13 @@ sequenceDiagram
 ```
 
 - **Reject** records the decision and the reason, deletes the saved run and creates nothing.
-- **Who decides:** the user the run belongs to, or an admin for a ticket. Anyone else gets the same 404 as for a run
+- **Who decides:** the user the run belongs to, or an admin for a ticket, who is told what
+  was created and not shown the rest of the run. Anyone else gets the same 404 as for a run
   that doesn't exist.
-- **Twice:** a second approval gets a 409. One approval can never make two tickets (`approval_id` is unique).
-- **If the model fails afterwards,** the ticket exists, and the answer says so in a sentence written by code.
+- **Twice:** a decision names the approval the user was shown. A second click, or an old tab once the run has
+  asked for something else, gets a 409. One approval can never make two tickets (`approval_id` is unique).
+- **If the model fails afterwards,** the ticket exists, and the answer says so in a sentence written by code. The sentence is stored with the approval, so this
+  holds even if the API stops. The saved run left behind is deleted by a later start of the API.
 - **While a run waits,** its conversation takes no other question.
 
 ## Memories

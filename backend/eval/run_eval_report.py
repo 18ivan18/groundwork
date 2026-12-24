@@ -56,9 +56,16 @@ def _mean(values: Sequence[float]) -> float | None:
 
 
 def question_result(
-    question: Question, record: Record, keys: SourceKeys, claims: Sequence[JudgedClaim]
+    question: Question,
+    record: Record,
+    keys: SourceKeys,
+    claims: Sequence[JudgedClaim],
+    *,
+    calibrated: bool,
 ) -> Record:
-    """One question's outcome, as the lab and the tables read it."""
+    """One question's outcome, as the lab and the tables read it. An uncalibrated judge's verdicts
+    are left out: they would show a person what the judge said of claims they have yet to label."""
+    unfaithful = sum(c.label != "supported" for c in claims) if calibrated else None
     scored = score_record(question, "", record, keys)
     base: Record = {
         "id": question.id,
@@ -72,7 +79,7 @@ def question_result(
         "context_recall": None,
         "correct": False,
         "missing_facts": list(scored.missing_facts),
-        "unfaithful_claims": sum(c.label != "supported" for c in claims),
+        "unfaithful_claims": unfaithful,
         "suggested_failure": None,
         "cost_usd": scored.cost_usd,
     }
@@ -93,7 +100,7 @@ def question_result(
         keys,
         correct=correct,
         evidence_cited=scored.evidence_cited,
-        unfaithful=base["unfaithful_claims"] > 0,
+        unfaithful=bool(unfaithful),
     )
     return base
 
@@ -232,9 +239,9 @@ def markdown(report: Record, calibration: Agreement, failure_labels: Sequence[La
             "## By collection and question type",
             groups_table(report),
             "## Failures",
-            "The suggestion is computed from the evidence patterns and the judge; it can't tell a "
-            "retrieval miss from a re-ranking miss, bad chunking or a gap in the corpus. The label "
-            "is a person's.",
+            "The suggestion is computed from the evidence patterns, and from the judge once it is "
+            "calibrated; it can't tell a retrieval miss from a re-ranking miss, bad chunking or a "
+            "gap in the corpus. The label is a person's.",
             failures_table(report, failure_labels),
             "## Faithfulness",
             judged,
@@ -259,13 +266,19 @@ def main() -> None:
     keys = SourceKeys(entries)
     claims = judged_claims(JUDGE_DIR / f"{name}.jsonl")
     latest = latest_records(records)
+    # The judge is calibrated on every claim a person labelled, whichever run it is from.
+    calibration = agreement(all_judged(), load_labels(LABELS["claim"]))
     results = [
-        question_result(q, latest[q.id], keys, [c for c in claims if c.question_id == q.id])
+        question_result(
+            q,
+            latest[q.id],
+            keys,
+            [c for c in claims if c.question_id == q.id],
+            calibrated=is_calibrated(calibration),
+        )
         for q in questions
         if q.id in latest
     ]
-    # The judge is calibrated on every claim a person labelled, whichever run it is from.
-    calibration = agreement(all_judged(), load_labels(LABELS["claim"]))
     report = build_report(name, records[0], results, len(questions), claims, calibration)
     REPORTS_DIR.mkdir(exist_ok=True)
     (REPORTS_DIR / f"{name}.json").write_text(

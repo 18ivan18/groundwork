@@ -364,6 +364,20 @@ async def test_one_document_is_found_only_by_who_may_read_it(store: ChunkStore) 
     assert await store.document_indexes(document.doc_id) == [store.index.name]
 
 
+async def test_a_document_s_headings_are_read_only_by_who_may_read_it(store: ChunkStore) -> None:
+    document = await store.add(
+        meta("pay", groups=("hr",)), "h1", chunks("alpha", "beta"), [vector(1)] * 2
+    )
+
+    found = await store.sections(document.doc_id, access=Access.of({"hr"}))
+
+    assert found == [(0, ("Item 1", "alpha")), (1, ("Item 1", "beta"))]
+    assert await store.sections(document.doc_id, access=Access.of({"everyone"})) == []
+    assert await store.sections(document.doc_id, access=Access.of(())) == []
+    assert await store.sections("999", access=UNRESTRICTED) == []
+    assert await store.sections("x", access=UNRESTRICTED) == []
+
+
 async def test_an_edit_changes_what_searches_see(store: ChunkStore) -> None:
     document = await store.add(meta("acme", groups=("hr",)), "h1", chunks("a"), [vector(1)])
     everyone = Access.of({"everyone"})

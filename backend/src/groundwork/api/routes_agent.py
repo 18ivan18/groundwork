@@ -5,6 +5,8 @@ A run, ticket or memory of another user's is a 404 identical to a missing one. A
 exception for tickets: they see and may decide everyone's.
 """
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, status
@@ -26,23 +28,40 @@ from groundwork.api.schemas import (
     RejectRequest,
 )
 from groundwork.domain.users import User
+from groundwork.qa.chat import ChatStep
 
 router = APIRouter(tags=["agent"])
 
 ThreadId = Annotated[str, PathParam(max_length=64, description="An approval's `thread_id`.")]
 RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse, "description": "No such run that this user may decide on."},
-    409: {"model": ErrorResponse, "description": "Already approved or rejected."},
+    409: {
+        "model": ErrorResponse,
+        "description": "Already approved or rejected, or not the request waiting now.",
+    },
 }
 
 
-async def _pending(approvals: ApprovalStore, thread_id: str, user: User) -> Approval:
+async def _pending(
+    approvals: ApprovalStore, thread_id: str, approval_id: int, user: User
+) -> Approval:
+    """The run's request that waits now, if it is the one the user was shown. A run may ask again
+    once approved, and a repeated click or an old tab must not decide what nobody has seen."""
     approval = await approvals.latest(thread_id, user=user)
     if approval is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Nothing here is waiting for you.")
-    if approval.status != "pending":
+    if approval.id != approval_id or approval.status != "pending":
         raise HTTPException(status.HTTP_409_CONFLICT, "This was already approved or rejected.")
     return approval
+
+
+async def _only_the_decision(steps: AsyncGenerator[ChatStep]) -> AsyncGenerator[ChatStep]:
+    """The first step, which says what was created. The rest is the run of the user it belongs to:
+    their question's answer, sources and memories are not the admin's to read."""
+    async with aclosing(steps) as each:
+        async for step in each:
+            yield step
+            return
 
 
 @router.post(
@@ -53,7 +72,7 @@ async def _pending(approvals: ApprovalStore, thread_id: str, user: User) -> Appr
         "is the rest of the run as server-sent events: `approved` with the ticket's number, "
         "then, as `ask/stream` sends them, the call's `tool_result`, further steps, `answer` (or "
         "another `approval`) and `done`. The run finishes and is stored even if the client "
-        "leaves."
+        "leaves. An admin deciding another user's ticket gets only `approved` and `done`."
     ),
     response_class=StreamingResponse,
     responses={
@@ -67,15 +86,15 @@ async def approve(
     chat: ChatDep,
     container: ContainerDep,
     user: CurrentUser,
-    body: ApproveRequest | None = None,
+    body: ApproveRequest,
 ) -> StreamingResponse:
-    approval = await _pending(approvals, thread_id, user)
+    approval = await _pending(approvals, thread_id, body.approval_id, user)
     owner = container.users.get(approval.user_id)
     if owner is None:
         # The run would continue as someone who no longer exists.
         raise HTTPException(status.HTTP_409_CONFLICT, "The user it was drafted for is gone.")
     draft = approval.draft
-    if body is not None and body.draft is not None:
+    if body.draft is not None:
         try:
             draft = REQUEST_MODELS[approval.kind].model_validate(body.draft).model_dump()
         except ValidationError as error:
@@ -85,6 +104,8 @@ async def approve(
     except AlreadyDecidedError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     steps = detached(chat.resume(owner, approved, approval.draft))
+    if user.user_id != owner.user_id:
+        steps = _only_the_decision(steps)
     return StreamingResponse(
         events(steps, user.user_id), media_type=sse.MEDIA_TYPE, headers=sse.HEADERS
     )
@@ -101,12 +122,11 @@ async def reject(
     approvals: ApprovalsDep,
     chat: ChatDep,
     user: CurrentUser,
-    body: RejectRequest | None = None,
+    body: RejectRequest,
 ) -> ApprovalResponse:
-    approval = await _pending(approvals, thread_id, user)
-    reason = body.reason or None if body is not None else None
+    approval = await _pending(approvals, thread_id, body.approval_id, user)
     try:
-        rejected = await approvals.reject(approval, by=user, reason=reason)
+        rejected = await approvals.reject(approval, by=user, reason=body.reason or None)
     except AlreadyDecidedError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     await chat.reject(rejected)
