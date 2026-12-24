@@ -109,12 +109,16 @@ def set_attributes(span: Span, **attrs: object) -> None:
 
 @contextmanager
 def span(name: str, **attrs: object) -> Iterator[Span]:
-    """A span for one stage. An exception marks it as an error and still propagates."""
+    """A span for one stage. An exception marks it as an error and still propagates. A stream whose
+    reader stopped early is marked abandoned, which is no error."""
     tracer = trace.get_tracer(TRACER_NAME)
     with tracer.start_as_current_span(name, record_exception=False) as current:
         set_attributes(current, request_id=request_id.get(), **attrs)
         try:
             yield current
+        except GeneratorExit:
+            current.set_attribute("abandoned", True)
+            raise
         except BaseException as error:
             current.set_status(Status(StatusCode.ERROR, type(error).__name__))
             current.set_attribute("error.type", type(error).__name__)

@@ -85,6 +85,12 @@ async function send(stream: ReturnType<typeof liveStream>, event: string, data: 
   });
 }
 
+/** The body of the last question asked in c-1. */
+function askedWith(fetchMock: ReturnType<typeof chatApi>): unknown {
+  const asked = fetchMock.mock.calls.findLast(([input]) => String(input).endsWith("/ask/stream"));
+  return JSON.parse(String(asked?.[1]?.body));
+}
+
 function sourcesPanel() {
   return screen.getByRole("complementary", { name: "Sources" });
 }
@@ -385,5 +391,126 @@ describe("chat: asking", () => {
 
     expect(screen.getByRole("alert").textContent).toContain("at least 3 characters");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+});
+
+describe("chat: the agent", () => {
+  const search = { id: "a", name: "search_docs", arguments: { query: "hotel limit" } };
+  const sum = { id: "b", name: "calculate", arguments: { expression: "150 - 120" } };
+  const found = {
+    ...search, ok: true, summary: "2 passages: evidence [1], [2]", duration_ms: 410, draft: null,
+  };
+  const failed = {
+    ...sum, ok: false, summary: "Only numbers are allowed", duration_ms: 2, draft: null,
+  };
+  const ticket = {
+    id: "t",
+    name: "create_ticket",
+    arguments: {},
+    ok: true,
+    summary: "Drafted a ticket",
+    duration_ms: 1,
+    draft: { title: "Update <b>limits</b>", body: "Raise it to 150 EUR.", priority: "high" as const },
+  };
+
+  it("shows why it was chosen, its steps as they happen, then the checked answer", async () => {
+    const { stream, fetchMock } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+
+    await ask("Compare the limits");
+    await send(stream, "route", { reason: "It compares two policies." });
+    await send(stream, "step", { step: 1 });
+    await send(stream, "token", { text: "Let me look." });
+    expect(screen.getByTestId("answer-preview").textContent).toContain("Let me look.");
+    await send(stream, "tool_call", { step: 1, ...search });
+    await send(stream, "tool_call", { step: 1, ...sum });
+
+    // What it wrote before calling a tool was not the answer.
+    expect(screen.queryByTestId("answer-preview")).toBeNull();
+    expect(screen.getByText("Routed to the agent: It compares two policies.")).toBeTruthy();
+    const steps = screen.getByRole("list", { name: "Agent steps" });
+    expect(within(steps).getByText('search_docs(query="hotel limit")')).toBeTruthy();
+    expect(within(steps).getAllByText("Running…")).toHaveLength(2);
+
+    await send(stream, "tool_result", { step: 1, ...found });
+    await send(stream, "tool_result", { step: 1, ...failed });
+    expect(within(steps).getByText(/Step 1 · search_docs, calculate · 2 calls at once · 410 ms/)).toBeTruthy();
+    expect(within(steps).getByText("Only numbers are allowed")).toBeTruthy();
+    expect(steps.querySelector("details")?.open).toBe(true);
+
+    await send(
+      stream,
+      "answer",
+      makeAnswerEvent({
+        answer: "It rose [1].",
+        prompt_version: "agent-1",
+        steps: [{ step: 1, calls: [found, failed] }],
+      }),
+    );
+    await send(stream, "done");
+
+    expect(screen.getByText(/It rose/)).toBeTruthy();
+    expect(screen.getByText(/agent-1 · 1 step with tools/)).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Agent steps" }).querySelector("details")?.open).toBe(false);
+    // Unchecked, the server's router chooses.
+    expect(askedWith(fetchMock)).toEqual({ question: "Compare the limits" });
+  });
+
+  it("asks for the agent when agent mode is on", async () => {
+    const { fetchMock } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Agent mode" }));
+    await ask("Compare the limits");
+
+    await waitFor(() =>
+      expect(requestsTo(fetchMock, "/api/conversations/c-1/ask/stream")).toHaveLength(1),
+    );
+    expect(askedWith(fetchMock)).toEqual({ question: "Compare the limits", mode: "agent" });
+  });
+
+  it("shows a saved ticket draft as text, says nothing was created, and offers no approval", async () => {
+    chatApi({
+      "GET /api/conversations/c-1/messages": [
+        makeMessage({ id: 1, content: "Open a ticket" }),
+        makeMessage({
+          id: 2,
+          role: "assistant",
+          content: "I drafted a ticket.",
+          sources: [],
+          steps: [{ step: 1, calls: [ticket] }],
+        }),
+      ],
+    });
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+
+    const draft = await screen.findByRole("region", { name: "Ticket draft" });
+    expect(within(draft).getByText("Update <b>limits</b>")).toBeTruthy();
+    expect(within(draft).getByText("Only a draft: no ticket was created.")).toBeTruthy();
+    expect(within(draft).queryByRole("button")).toBeNull();
+  });
+
+  it.each(["step_limit", "token_budget", "timeout"])("explains a run stopped by %s", async (code) => {
+    const { stream } = streamApi();
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+
+    await ask("Compare everything");
+    await send(
+      stream,
+      "answer",
+      makeAnswerEvent({
+        answer: "", insufficient_evidence: true, refusal: code, sources: [], retrieved: [], steps: [],
+      }),
+    );
+
+    expect(screen.getByText("The agent stopped before it had an answer.")).toBeTruthy();
+    expect(screen.queryByText(code)).toBeNull();
   });
 });

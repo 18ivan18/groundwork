@@ -40,6 +40,11 @@ class RateLimitError(LLMError):
     """The provider refused for its rate limit or quota. Callers that run batches stop on this."""
 
 
+class ToolCallRejected(LLMError):
+    """The model called a tool with arguments the provider refused, so the call never arrived. The
+    model can be told and asked again."""
+
+
 class BudgetExceeded(LLMError):
     """A request has used up its token budget. Never retried and never sent to another provider."""
 

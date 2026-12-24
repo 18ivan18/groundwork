@@ -1,7 +1,7 @@
 """Spans for an ask request, and the request ID."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
 from groundwork.domain.models import UNRESTRICTED
 from groundwork.llm.fake import FakeLLM, as_task
-from groundwork.observability.tracing import JsonLinesExporter
+from groundwork.observability.tracing import JsonLinesExporter, span
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import Finished, QAService
 
@@ -134,3 +134,18 @@ async def test_a_streamed_answer_writes_the_same_spans(
     assert attributes["cited"] == 1 and attributes["retrieved"] == 3
     assert attributes["model"] == "fake" and attributes["streamed"] is True
     assert "first_token_ms" in attributes
+
+
+async def test_a_stream_left_early_is_abandoned_not_an_error(spans: Path) -> None:
+    async def stream() -> AsyncGenerator[int]:
+        with span("work"):
+            yield 1
+            yield 2
+
+    steps = stream()
+    await anext(steps)
+    await steps.aclose()
+
+    [record] = read(spans)
+    assert record["status"] == "UNSET"
+    assert record["attributes"]["abandoned"] is True  # type: ignore[index]

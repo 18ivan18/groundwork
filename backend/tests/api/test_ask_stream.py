@@ -16,11 +16,14 @@ import pytest
 from api_helpers import StubRetriever, add_document, make_passage
 from fastapi import FastAPI
 
-from groundwork.api.deps import get_qa_service, get_rewriter
+from groundwork.agent.loop import Agent, AgentLimits
+from groundwork.agent.router import AgentRouter
+from groundwork.agent.service import AgentService
+from groundwork.api.deps import get_agent, get_qa_service, get_rewriter
 from groundwork.container import Container
 from groundwork.db.pool import Pool
 from groundwork.llm.base import LLMError, TextDelta
-from groundwork.llm.fake import FakeLLM, StreamTurn, as_task
+from groundwork.llm.fake import FakeLLM, StreamTurn, as_task, tool_call
 from groundwork.llm.resilient import ResilientLLM, RetryPolicy, Route
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.cache import AnswerCache
@@ -472,3 +475,124 @@ async def test_a_client_that_leaves_mid_stream_stores_nothing(app: FastAPI, chat
         await app(scope, receive, send)
 
     assert await chat.conversations.messages("alice", uuid.UUID(conversation)) == []
+
+
+# The agent (M8)
+
+
+@dataclass
+class AgentChat:
+    chat: Chat
+    routes: FakeLLM
+    steps: FakeLLM
+
+
+@pytest.fixture
+def agent_chat(app: FastAPI, chat: Chat, retriever: StubRetriever, store: MemoryStore) -> AgentChat:
+    routes, steps = FakeLLM([]), FakeLLM([])
+    service = AgentService(
+        Agent(as_task(steps, "agent"), load_prompt("agent"), AgentLimits()),
+        AgentRouter(as_task(routes, "route"), load_prompt("route")),
+        retriever,
+        store,
+    )
+    app.dependency_overrides[get_agent] = lambda: service
+    return AgentChat(chat, routes, steps)
+
+
+def routed(route: str) -> str:
+    return json.dumps({"reason": "It compares two years.", "route": route})
+
+
+async def test_the_agent_s_steps_are_streamed_stored_and_read_back(agent_chat: AgentChat) -> None:
+    chat = agent_chat.chat
+    agent_chat.routes.replies.append(routed("agent"))
+    agent_chat.steps.replies += [tool_call("search_docs", query="anvils"), "Anvils sell [1]."]
+    conversation = await chat.start()
+
+    _, events = await chat.ask(conversation)
+
+    assert names(events) == [
+        "route", "step", "tool_call", "tool_result", "step", "token", "token", "answer", "done",
+    ]  # fmt: skip
+    assert payload(events, "route") == {"reason": "It compares two years."}
+    called, returned = payload(events, "tool_call"), payload(events, "tool_result")
+    assert called["arguments"] == {"query": "anvils"}
+    assert called["id"] == returned["id"] and returned["ok"] is True
+    answer = payload(events, "answer")
+    assert (answer["answer"], answer["prompt_version"]) == ("Anvils sell [1].", "agent-1")
+    [stored] = answer["steps"]
+    assert stored["step"] == 1 and stored["calls"][0]["name"] == "search_docs"
+    messages = (
+        await chat.client("alice").get(f"/api/conversations/{conversation}/messages")
+    ).json()
+    assert messages[1]["steps"] == answer["steps"]
+    assert messages[0]["steps"] is None
+    # The answer model never ran, and an agent's answer is not cached.
+    assert chat.answers.calls == []
+    agent_chat.routes.replies.append(routed("rag"))
+    chat.answers.replies.append("Plain [1].")
+    _, again = await chat.ask(await chat.start())
+    assert payload(again, "answer")["cached"] is False
+
+
+async def test_a_question_routed_to_plain_rag_streams_as_before(agent_chat: AgentChat) -> None:
+    agent_chat.routes.replies.append(routed("rag"))
+    agent_chat.chat.answers.replies.append("Anvils sell [1].")
+
+    _, events = await agent_chat.chat.ask(await agent_chat.chat.start())
+
+    assert names(events) == ["retrieval", "token", "token", "answer", "done"]
+    assert payload(events, "answer")["steps"] is None
+
+
+async def test_the_user_s_choice_skips_the_router(agent_chat: AgentChat) -> None:
+    chat = agent_chat.chat
+    agent_chat.steps.replies += [tool_call("search_docs", query="anvils"), "By steps [1]."]
+    chat.answers.replies.append("By one search [1].")
+
+    # Plain first, so a cached plain answer is there to be wrongly served to agent mode.
+    _, plain = await chat.ask(await chat.start(), mode="rag")
+    _, chosen = await chat.ask(await chat.start(), mode="agent")
+
+    assert payload(chosen, "answer")["answer"] == "By steps [1]."
+    assert payload(plain, "answer")["answer"] == "By one search [1]."
+    assert agent_chat.routes.calls == []
+
+
+async def test_a_router_that_fails_does_not_fail_the_question(agent_chat: AgentChat) -> None:
+    agent_chat.routes.replies.append(LLMError("busy"))
+    agent_chat.chat.answers.replies.append("Anvils sell [1].")
+
+    _, events = await agent_chat.chat.ask(await agent_chat.chat.start())
+
+    assert payload(events, "answer")["answer"] == "Anvils sell [1]."
+
+
+async def test_the_gate_does_not_stop_a_request_for_the_agent(
+    agent_chat: AgentChat, retriever: StubRetriever
+) -> None:
+    """ "Draft a ticket" is near no passage, and is still something the agent can do."""
+    retriever.passages = [make_passage(1, similarity=0.1)]
+    agent_chat.routes.replies.append(routed("agent"))
+    draft = {"title": "Order anvils", "body": "Ten of them.", "priority": "low"}
+    agent_chat.steps.replies += [tool_call("create_ticket", **draft), "I drafted a ticket."]
+
+    _, events = await agent_chat.chat.ask(await agent_chat.chat.start())
+
+    assert payload(events, "tool_result")["draft"] == draft
+    assert payload(events, "answer")["answer"] == "I drafted a ticket."
+
+
+async def test_a_failed_agent_run_stores_nothing(agent_chat: AgentChat) -> None:
+    agent_chat.steps.replies += [
+        tool_call("search_docs", query="anvils"),
+        LLMError("no", status=400),
+    ]
+    conversation = await agent_chat.chat.start()
+
+    _, events = await agent_chat.chat.ask(conversation, mode="agent")
+
+    assert names(events)[-2:] == ["error", "done"]
+    client = agent_chat.chat.client("alice")
+    assert (await client.get(f"/api/conversations/{conversation}/messages")).json() == []

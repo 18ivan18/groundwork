@@ -765,6 +765,13 @@ agent versus plain RAG on the same questions, and the router's accuracy and its 
 questions' latency.
 **Done when:** the multi-hop eval shows where the agent wins, and simple questions aren't slower.
 
+**As built (D35):** `agent/loop.py` is about 280 lines, not 200: a quarter is its event types and totals. The
+router sent 39 of 46 labelled questions the right way and no simple one to the agent, in a median 254 ms,
+but it misses 6 of the 8 multi-hop eval questions (`backend/eval/agent_results.md`). The comparison with plain
+RAG is written and tested but not run: `uv run python eval/run_agent_eval.py ask`, then `score`. Until
+then nothing shows where the agent wins. Older tool results are shortened to one line by code, not
+summarised by a model. Ticket drafts can't be edited or approved until M9.
+
 ### M9: LangGraph, human approval, tickets, supervisor, MCP, long-term memory
 
 **Why:** what a framework adds (checkpoints, interrupts, graphs) and what it costs, measured against

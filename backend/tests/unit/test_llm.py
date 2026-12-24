@@ -22,6 +22,7 @@ from groundwork.llm.base import (
     TextBlock,
     TextDelta,
     ToolCall,
+    ToolCallRejected,
     ToolResultBlock,
     ToolSpec,
     ToolUseBlock,
@@ -508,3 +509,25 @@ async def test_timeouts_and_connection_errors_are_normalized_as_transient() -> N
         with pytest.raises(LLMError, match=message) as caught:
             await client.complete("s", MESSAGES, model="m", max_tokens=50)
         assert caught.value.transient
+
+
+async def test_a_tool_call_groq_rejects_mid_stream_is_its_own_error() -> None:
+    """Groq checks the arguments itself and ends the stream with an error. The message, which
+    quotes the call, stays out of ours."""
+
+    async def broken() -> AsyncIterator[SimpleNamespace]:
+        yield openai_chunk("Let me look.")
+        raise openai.APIError(
+            "Tool call validation failed: parameters for tool search_docs did not match schema",
+            request=httpx.Request("POST", "http://test"),
+            body=None,
+        )
+
+    client = make_openai()
+    fake_create(client, broken())
+
+    with pytest.raises(ToolCallRejected) as caught:
+        _ = [e async for e in client.stream("s", MESSAGES, model="m", max_tokens=50)]
+
+    assert "search_docs" not in str(caught.value)
+    assert not caught.value.transient

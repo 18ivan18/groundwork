@@ -1,6 +1,28 @@
 // A turn is one question and what came back for it. Saved turns are rebuilt from the messages
 // API; the turn being asked is built up from the stream's events by applyEvent.
-import type { AnswerEvent, AskFilters, Message, Passage, Source, StreamEvent } from "@/api/types";
+import type {
+  AgentCall,
+  AnswerEvent,
+  AskFilters,
+  Message,
+  Passage,
+  Source,
+  StreamEvent,
+} from "@/api/types";
+
+/** A tool call; until its result arrives only what was asked is known. */
+export type LiveCall = Pick<AgentCall, "id" | "name" | "arguments"> & { result: AgentCall | null };
+
+export interface LiveStep {
+  step: number;
+  calls: LiveCall[];
+}
+
+export interface AskOptions {
+  filters?: AskFilters;
+  /** Go straight to the agent instead of letting the router choose. */
+  agent?: boolean;
+}
 
 export type TurnStatus =
   /** Waiting for the passages. */
@@ -29,15 +51,19 @@ export interface Turn {
   retrieved: Passage[];
   refusal: string | null;
   error: string | null;
-  /** The filters it was asked with, to ask again. */
-  filters?: AskFilters;
+  /** What it was asked with, to ask again. */
+  options: AskOptions;
+  /** The agent's steps that called tools; null when plain RAG answers. */
+  steps: LiveStep[] | null;
+  /** Why the agent took it; null for plain RAG and for saved turns. */
+  routeReason: string | null;
   /** Facts about how a streamed answer was made; null for saved turns. */
   run: Pick<AnswerEvent, "model" | "prompt_version" | "timings_ms" | "cached"> | null;
 }
 
 let counter = 0;
 
-export function newTurn(question: string, filters?: AskFilters): Turn {
+export function newTurn(question: string, options: AskOptions = {}): Turn {
   counter += 1;
   return {
     key: `live-${counter}`,
@@ -50,7 +76,9 @@ export function newTurn(question: string, filters?: AskFilters): Turn {
     retrieved: [],
     refusal: null,
     error: null,
-    filters,
+    options,
+    steps: null,
+    routeReason: null,
     run: null,
   };
 }
@@ -69,6 +97,41 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
         retrieved: event.data.passages,
         status: event.data.gate === "passed" ? "writing" : turn.status,
       };
+    case "route":
+      return { ...turn, routeReason: event.data.reason, steps: [] };
+    case "step":
+      // Text written before a tool call was not the answer.
+      return { ...turn, status: "searching", preview: "" };
+    case "tool_call": {
+      const { step, ...call } = event.data;
+      const steps = turn.steps ?? [];
+      const calls = steps.find((known) => known.step === step)?.calls ?? [];
+      return {
+        ...turn,
+        status: "searching",
+        preview: "",
+        steps: [
+          ...steps.filter((known) => known.step !== step),
+          { step, calls: [...calls, { ...call, result: null }] },
+        ],
+      };
+    }
+    case "tool_result": {
+      const { step, ...result } = event.data;
+      return {
+        ...turn,
+        steps: (turn.steps ?? []).map((known) =>
+          known.step !== step
+            ? known
+            : {
+                ...known,
+                calls: known.calls.map((call) =>
+                  call.id === result.id ? { ...call, result } : call,
+                ),
+              },
+        ),
+      };
+    }
     case "token":
       return { ...turn, status: "writing", preview: turn.preview + event.data.text };
     case "answer": {
@@ -84,6 +147,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
         retrieved: data.retrieved,
         refusal: data.refusal,
         rewrite: data.rewrite ?? turn.rewrite,
+        steps: finishedSteps(data.steps),
         run: {
           model: data.model,
           prompt_version: data.prompt_version,
@@ -98,6 +162,15 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
     case "done":
       return turn;
   }
+}
+
+function finishedSteps(steps: AnswerEvent["steps"]): LiveStep[] | null {
+  return (
+    steps?.map(({ step, calls }) => ({
+      step,
+      calls: calls.map((call) => ({ ...call, result: call })),
+    })) ?? null
+  );
 }
 
 export function failTurn(turn: Turn, message: string): Turn {
@@ -134,6 +207,7 @@ export function turnsFromMessages(messages: Message[]): Turn[] {
       answer: refused ? "" : message.content,
       sources: message.sources ?? [],
       refusal: message.refusal,
+      steps: finishedSteps(message.steps),
     };
   }
   return turns;

@@ -704,6 +704,18 @@ class PgVectorStore:
             row = await cursor.fetchone()
         return (_document(row[:_D]), int(row[_D])) if row else None
 
+    async def sections(self, doc_id: str, *, access: Access) -> list[tuple[int, tuple[str, ...]]]:
+        if not doc_id.isdigit():
+            return []
+        where, params = _filter_sql(None, access)
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                f"SELECT c.ordinal, c.section_path FROM chunks c "
+                f"WHERE c.index_id = {self._id} AND c.document_id = %s{where} ORDER BY c.ordinal",
+                [int(doc_id), *params],
+            )
+            return [(ordinal, tuple(path)) for ordinal, path in await cursor.fetchall()]
+
     async def document_indexes(self, doc_id: str) -> list[str]:
         async with self._pool.connection() as connection:
             cursor = await connection.execute(

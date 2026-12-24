@@ -46,17 +46,19 @@
 <div class="q">Compare the old and new hotel limits and open a ticket asking finance to update the expense tool.</div>
 <div class="small muted">Routed to the agent: comparison plus an action (create a ticket).</div>
 <div class="steps" aria-label="Agent steps">
-<div class="step"><details><summary>Step 1 · search_docs × 2, in parallel · 410 ms</summary>
+<div class="step"><details><summary>Step 1 · search_docs × 2 · 2 calls at once · 410 ms</summary>
 <div class="code">search_docs(query="hotel limit per night", collections=["northwind"], date_from="2026-01-01")
 search_docs(query="hotel limit per night", collections=["northwind"], date_to="2025-12-31")</div>
-<div class="small muted" style="margin-top:6px">12 passages · evidence [1]–[12]</div></details></div>
-<div class="step"><details><summary>Step 2 · get_passage("northwind:expense-2024:7") · 18 ms</summary><div class="code">Returned evidence [13]: Expense policy (2024) · Travel</div></details></div>
-<div class="step"><details open><summary>Step 3 · calculate · 2 ms</summary><div class="code">calculate(expression="(150 - 120) / 120 * 100")  →  25.0</div></details></div>
+<div class="small muted" style="margin-top:6px">6 passages: evidence [1], [2], [3], [4], [5], [6]</div></details></div>
+<div class="step"><details><summary>Step 2 · get_passage · 18 ms</summary><div class="code">get_passage(chunk_id="12:7")
+Evidence [7]: Expense policy (2024)</div></details></div>
+<div class="step"><details open><summary>Step 3 · calculate · 2 ms</summary><div class="code">calculate(expression="(150 - 120) / 120 * 100")
+(150 - 120) / 120 * 100 = 25</div></details></div>
 <div class="step wait"><details open><summary>Step 4 · create_ticket · needs approval</summary>
 <div class="card pad col" style="margin-top:10px;border-color:var(--warning-fg)">
 <div class="row" style="justify-content:space-between"><b>Ticket draft</b><span class="small muted">Nothing is created until you approve.</span></div>
 <label class="field"><span>Title</span><input class="input" value="Update hotel limits in the expense tool"></label>
-<label class="field"><span>Body</span><textarea class="input">The expense policy dated 2026-03-01 raises the nightly hotel limit from €120 to €150 (+25%), and adds €220 for cities on the high-cost list [1][13]. Please update the limits and the high-cost city list in the expense tool.</textarea></label>
+<label class="field"><span>Body</span><textarea class="input">The expense policy dated 2026-03-01 raises the nightly hotel limit from €120 to €150 (+25%), and adds €220 for cities on the high-cost list [1][7]. Please update the limits and the high-cost city list in the expense tool.</textarea></label>
 <label class="field" style="max-width:180px"><span>Priority</span><select class="select"><option>Normal</option><option>High</option><option>Low</option></select></label>
 <div class="row" style="justify-content:flex-end"><button class="btn danger-outline"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>Reject</button>
 <button class="btn primary"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Approve and create</button></div>
@@ -67,12 +69,13 @@ search_docs(query="hotel limit per night", collections=["northwind"], date_to="2
 <form class="composer"><input class="input grow" placeholder="The agent is paused. Approve or reject the ticket to continue." disabled style="min-height:44px"><label class="row small" style="gap:6px"><input type="checkbox" class="check" checked>Agent mode</label><button class="btn primary lg" type="button" disabled>Ask</button></form>
 </div>
 <aside class="sources" aria-label="Evidence">
-<div class="row" style="justify-content:space-between"><span class="label">Evidence</span><span class="small muted">13 retrieved · 2 cited</span></div>
+<div class="row" style="justify-content:space-between"><span class="label">Sources</span><span class="small muted">2 cited of 7 retrieved</span></div>
 <div class="src"><div class="row"><span class="cite">1</span><div class="grow"><b>Expense policy</b><div class="small muted">Travel › Accommodation · 2026-03-01</div></div></div><p class="passage">…<mark>reimbursed up to €150 per night, or €220 per night in cities on the high-cost list</mark>…</p></div>
-<div class="src"><div class="row"><span class="cite">13</span><div class="grow"><b>Expense policy (2024)</b><div class="small muted">Travel · 2024-06-01</div></div><span class="badge warn">Superseded</span></div><p class="passage">…<mark>up to €120 per night</mark> regardless of location…</p></div>
+<div class="src"><div class="row"><span class="cite">7</span><div class="grow"><b>Expense policy (2024)</b><div class="small muted">Travel · 2024-06-01</div></div><span class="badge warn">Superseded</span></div><p class="passage">…<mark>up to €120 per night</mark> regardless of location…</p></div>
 </aside>
 </div>
 
+<p class="footer-note">Built in M8: the steps, and the ticket draft as read-only text below them. Approve, Reject, editing, the paused state and the run footer come with M9.</p>
 <p class="footer-note">Mockup · illustrative data, not measured results · <a href="00-index.html">all screens</a></p>
 </main>
 </div>

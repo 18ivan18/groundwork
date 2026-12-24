@@ -1,8 +1,13 @@
 """A question asked in a conversation (#67): rewrite, answer cache, streamed answer, stored turn.
 
 `ChatService.ask` yields the turn's steps as they happen; the API sends each as an event. The
-steps, in order: `Rewritten` (follow-ups only), then either `Retrieval`, any `Token`s (both from
-`QAService.stream`) or a `CacheHit`, and last `Replied`. A failure raises instead of `Replied`.
+steps, in order: `Rewritten` (follow-ups only), then one of
+
+- a `CacheHit`;
+- `Retrieval` and any `Token`s, from `QAService.stream`;
+- `Routed` and the agent's events (agent/loop.py), when the router or the user chose the agent;
+
+and last `Replied`. A failure raises instead of `Replied`.
 
 The turn is stored only once its answer is final (D32): an error, or a caller that stops
 reading, stores neither the question nor a half answer.
@@ -15,10 +20,13 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
+from groundwork.agent.loop import AgentEvent, AgentFinished, StepStarted, ToolCalled, ToolReturned
+from groundwork.agent.service import AgentService
 from groundwork.domain.models import SearchFilters
 from groundwork.domain.users import User
+from groundwork.llm.resilient import TokenBudget
 from groundwork.qa.cache import AnswerCache, cache_key
 from groundwork.qa.conversations import Conversation, ConversationStore, StoredMessage
 from groundwork.qa.rewrite import QueryRewriter, Turn
@@ -85,6 +93,8 @@ class TurnUsage:
     prompt_version: str
     cached: bool
     timings: Timings
+    # The agent's steps (agent/loop.py), for an answer it wrote.
+    steps: list[JSON] | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
@@ -124,9 +134,30 @@ class Replied:
     timings: Timings
     cached: bool
     rewrite: str | None
+    steps: list[JSON] | None = None
 
 
-ChatStep = Rewritten | Retrieval | Token | CacheHit | Replied
+@dataclass(frozen=True)
+class Routed:
+    """The agent takes the question, and why."""
+
+    reason: str
+
+
+ChatStep = (
+    Rewritten
+    | Retrieval
+    | Token
+    | CacheHit
+    | Routed
+    | StepStarted
+    | ToolCalled
+    | ToolReturned
+    | Replied
+)
+
+# "auto" lets the router choose; the other two skip it.
+Mode = Literal["auto", "rag", "agent"]
 
 
 class PublishedIndex(Protocol):
@@ -148,6 +179,7 @@ class ChatService:
         *,
         render: Callable[[Answer], Reply],
         cache: AnswerCache | None = None,
+        agent: AgentService | None = None,
     ) -> None:
         self._qa = qa
         self._rewriter = rewriter
@@ -155,6 +187,7 @@ class ChatService:
         self._published = published
         self._render = render
         self._cache = cache
+        self._agent = agent
 
     async def ask(
         self,
@@ -165,20 +198,26 @@ class ChatService:
         filters: SearchFilters | None = None,
         top_k: int | None = None,
         *,
+        mode: Mode = "auto",
         trace_id: str | None = None,
     ) -> AsyncGenerator[ChatStep]:
-        """The turn's steps (see the module). Raises LLMError if a provider fails."""
+        """The turn's steps (see the module). Raises LLMError if a provider fails. Without an
+        agent every `mode` is plain RAG."""
         # Time to first token counts from here, so it includes the rewrite and the cache lookup.
         started = time.perf_counter()
         budget = self._qa.new_budget()
         rewritten: str | None = None
+        turns: list[Turn] = []
         if history:
             turns = [Turn(m.role, m.content) for m in history if m.content]
             rewritten = await self._rewriter.rewrite(question, turns, budget=budget)
             yield Rewritten(question, rewritten)
 
-        # Follow-ups depend on their history, so only first questions are cached.
-        key = None if history else await self._cache_key(user, question, filters, top_k)
+        # Follow-ups depend on their history, so only first questions are cached, and only plain
+        # answers: the agent's depend on every search it chose to make.
+        key = None
+        if not history and mode != "agent":
+            key = await self._cache_key(user, question, filters, top_k)
         if key is not None and (reply := await self._cached(key)) is not None:
             yield CacheHit(reply)
             usage = TurnUsage(reply.model, reply.prompt_version, cached=True, timings=Timings())
@@ -189,20 +228,27 @@ class ChatService:
             return
 
         answer: Answer | None = None
-        stream = self._qa.stream(
-            rewritten or question,
-            filters,
-            top_k,
-            access=user.access,
-            budget=budget,
-            started=started,
-        )
-        async with aclosing(stream) as steps:
-            async for step in steps:
-                if isinstance(step, Finished):
-                    answer = step.answer
-                else:
-                    yield step
+        steps: list[JSON] | None = None
+        async with aclosing(
+            self._answer(
+                user,
+                rewritten or question,
+                turns,
+                filters,
+                top_k,
+                mode=mode,
+                budget=budget,
+                started=started,
+            )
+        ) as events:
+            async for event in events:
+                match event:
+                    case Finished():
+                        answer = event.answer
+                    case AgentFinished():
+                        answer, steps = event.answer, event.steps
+                    case _:
+                        yield event
         assert answer is not None
 
         reply = self._render(answer)
@@ -212,15 +258,61 @@ class ChatService:
             answer.prompt_version,
             cached=False,
             timings=timings,
+            steps=steps,
             input_tokens=answer.input_tokens,
             output_tokens=answer.output_tokens,
             cost_usd=answer.cost_usd,
         )
         message_id = await self._store(conversation, question, rewritten, reply, usage, trace_id)
-        if key is not None and self._cacheable(answer):
+        if key is not None and steps is None and self._cacheable(answer):
             assert self._cache is not None
             await self._cache.put(key, reply.to_json())
-        yield Replied(message_id, reply, timings, cached=False, rewrite=rewritten)
+        yield Replied(message_id, reply, timings, cached=False, rewrite=rewritten, steps=steps)
+
+    async def _answer(
+        self,
+        user: User,
+        question: str,
+        turns: Sequence[Turn],
+        filters: SearchFilters | None,
+        top_k: int | None,
+        *,
+        mode: Mode,
+        budget: TokenBudget | None,
+        started: float,
+    ) -> AsyncGenerator[Retrieval | Token | Finished | Routed | AgentEvent]:
+        """The answer's events, from plain RAG or the agent. The router decides while the search
+        runs, so a question it leaves to plain RAG waits only for the slower of the two. One it
+        sends to the agent wastes that search."""
+        agent = self._agent
+        reason = "You chose agent mode."
+        if agent is None or mode != "agent":
+            routing = None
+            if agent is not None and mode == "auto":
+                routing = asyncio.create_task(agent.router.route(question, budget=budget))
+            plain = self._qa.stream(
+                question, filters, top_k, access=user.access, budget=budget, started=started
+            )
+            try:
+                async with aclosing(plain) as steps:
+                    async for step in steps:
+                        if isinstance(step, Retrieval) and routing is not None:
+                            decision = await routing
+                            if decision.route == "agent":
+                                reason = decision.reason
+                                break
+                        yield step
+                    else:
+                        return
+            finally:
+                if routing is not None:
+                    routing.cancel()
+        assert agent is not None
+        yield Routed(reason)
+        run = agent.run(question, turns, filters, access=user.access, started=started)
+        async with aclosing(run) as events:
+            async for event in events:
+                yield event
 
     def _cacheable(self, answer: Answer) -> bool:
         """Gate and model refusals are cached. A reply discarded for citing nothing is a failure

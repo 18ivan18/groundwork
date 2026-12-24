@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     reranker_model: str = "jinaai/jina-reranker-v1-tiny-en"
     rerank_candidates: int = 20
     min_relevance: float = 0.58
+    # The agent's limits (agent/loop.py): whichever it reaches first ends the run without an
+    # answer. CONTEXT_TOKENS is about what one of its model calls is shown.
+    agent_max_steps: Annotated[int, Field(ge=1, le=20)] = 8
+    agent_token_budget: int = 40_000
+    agent_context_tokens: int = 6_000
+    agent_timeout_seconds: float = 180.0
     max_upload_mb: int = 20
     # NoDecode: pydantic-settings would otherwise parse list fields as JSON and reject a plain URL.
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]

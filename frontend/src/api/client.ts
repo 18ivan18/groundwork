@@ -33,6 +33,10 @@ import {
   MessageListSchema,
   PromptFamilyListSchema,
   RetrievalEventSchema,
+  RouteEventSchema,
+  StepEventSchema,
+  ToolCallEventSchema,
+  ToolResultEventSchema,
   RewriteEventSchema,
   TokenEventSchema,
   UploadResponseSchema,
@@ -414,6 +418,10 @@ const CONNECTION_LOST =
 const STREAM_SCHEMAS = {
   rewrite: RewriteEventSchema,
   retrieval: RetrievalEventSchema,
+  route: RouteEventSchema,
+  step: StepEventSchema,
+  tool_call: ToolCallEventSchema,
+  tool_result: ToolResultEventSchema,
   token: TokenEventSchema,
   answer: AnswerEventSchema,
   error: ErrorEventSchema,
@@ -435,7 +443,9 @@ function streamEvent(path: string, message: SseMessage): StreamEvent | null {
 
 /**
  * Ask a question in a conversation and yield the server's events as they arrive:
- * `rewrite`?, `retrieval`, `token`*, then `answer` or `error`, and `done` last.
+ * `rewrite`?, `retrieval`, `token`*, then `answer` or `error`, and `done` last. When the agent
+ * answers, `route` and its steps (`step`, `token`*, `tool_call`*, `tool_result`*) replace
+ * `retrieval`.
  *
  * A missing conversation, or another user's, throws an ApiError before any event. Once the
  * stream is open nothing is thrown: a dropped connection, or a stream that ends without its

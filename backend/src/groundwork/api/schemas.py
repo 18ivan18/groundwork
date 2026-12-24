@@ -4,7 +4,7 @@ The examples use an invented company, because they appear in the public API docs
 """
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
@@ -124,6 +124,14 @@ class AskRequest(BaseModel):
     filters: AskFilters | None = Field(default=None, description="Limits on what is searched.")
     top_k: int | None = Field(
         default=None, ge=1, le=20, description="Passages to retrieve. Defaults to TOP_K."
+    )
+
+
+class AskStreamRequest(AskRequest):
+    mode: Literal["auto", "rag", "agent"] = Field(
+        default="auto",
+        description="`agent` answers in several steps with tools; `rag` with one search; `auto` "
+        "lets a small model choose. Without an agent model all are `rag`.",
     )
 
 
@@ -425,6 +433,27 @@ class ConversationResponse(BaseModel):
     created_at: datetime = Field(description="When it was started.")
 
 
+class TicketDraft(BaseModel):
+    title: str = Field(description="The ticket's title.")
+    body: str = Field(description="The ticket's text.")
+    priority: Literal["low", "normal", "high"] = Field(description="Its priority.")
+
+
+class AgentCall(BaseModel):
+    id: str = Field(description="The call's ID within the answer.")
+    name: str = Field(description="The tool.")
+    arguments: dict[str, Any] = Field(description="As the model wrote them.")
+    ok: bool = Field(description="False when the tool returned an error to the model.")
+    summary: str = Field(description="The result in one line.")
+    duration_ms: int = Field(description="How long the tool took.")
+    draft: TicketDraft | None = Field(description="A ticket draft. Nothing was created.")
+
+
+class AgentStep(BaseModel):
+    step: int = Field(description="The step's number, from 1.")
+    calls: list[AgentCall] = Field(description="Its tool calls, which ran at the same time.")
+
+
 class MessageResponse(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -452,6 +481,9 @@ class MessageResponse(BaseModel):
     sources: list[SourceResponse] | None = Field(
         description="The passages an answer cites, as they were when it was written."
     )
+    steps: list[AgentStep] | None = Field(
+        default=None, description="The agent's steps; null when plain RAG answered."
+    )
     refusal: str | None = Field(description="Why no answer was written, when none was.")
     created_at: datetime = Field(description="When it was stored.")
 
@@ -474,6 +506,27 @@ class RetrievalEvent(BaseModel):
     cached: bool = Field(description="True when the answer comes from the answer cache.")
 
 
+class RouteEvent(BaseModel):
+    reason: str = Field(description="Why the agent answers this question.")
+
+
+class StepEvent(BaseModel):
+    step: int = Field(
+        description="A model call begins. Any preview text before it was not the answer."
+    )
+
+
+class ToolCallEvent(BaseModel):
+    step: int = Field(description="The step it belongs to.")
+    id: str = Field(description="The call's ID.")
+    name: str = Field(description="The tool.")
+    arguments: dict[str, Any] = Field(description="As the model wrote them.")
+
+
+class ToolResultEvent(AgentCall):
+    step: int = Field(description="The step it belongs to.")
+
+
 class TokenEvent(BaseModel):
     text: str = Field(
         description="Raw model text, a preview: its citations are unchecked until `answer`."
@@ -491,14 +544,20 @@ class AnswerEvent(AnswerBody):
     """The checked answer. It replaces the streamed preview (D24)."""
 
     message_id: int = Field(description="The stored answer's ID in the conversation.")
-    refusal: Literal["gate", "model", "no_citations"] | None = Field(
+    refusal: (
+        Literal["gate", "model", "no_citations", "step_limit", "token_budget", "timeout"] | None
+    ) = Field(
         description="Why no answer was written: the relevance gate, the model found no "
-        "evidence, or its reply cited nothing it was given."
+        "evidence, its reply cited nothing it was given, or the agent ran out of steps, tokens "
+        "or time."
     )
     timings_ms: StreamTimings = Field(description="Where the time went; zeros for a cache hit.")
     cached: bool = Field(description="True when the answer comes from the answer cache.")
     rewrite: str | None = Field(
         description="The standalone question a follow-up was rewritten to; null otherwise."
+    )
+    steps: list[AgentStep] | None = Field(
+        default=None, description="The agent's steps; null when plain RAG answered."
     )
 
 
