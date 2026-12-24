@@ -1,15 +1,17 @@
-"""The agent (M8): the loop's stops, its tools' results, evidence, memory and the router, all on
-scripted models."""
+"""The agent (M8) on both engines, the loop and the graph (M9): a run's stops, its tools' results,
+evidence, memory and the router, all on scripted models."""
 
 import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 import pytest
+from agent_helpers import EVERYONE, ScriptedRetriever, calls, make_passage, search
 
 from groundwork.agent.calculator import CalculationError, calculate
+from groundwork.agent.graph import GraphAgent, Worker
 from groundwork.agent.loop import (
     Agent,
     AgentEvent,
@@ -22,7 +24,7 @@ from groundwork.agent.loop import (
 from groundwork.agent.memory import LAST_STEP, REJECTED_CALL, trim_history
 from groundwork.agent.router import AgentRouter
 from groundwork.agent.tools import Toolbox
-from groundwork.domain.models import Access, Chunk, Document, DocumentMeta, ScoredPassage
+from groundwork.domain.models import Chunk, DocumentMeta, ScoredPassage
 from groundwork.domain.models import SearchFilters as Filters
 from groundwork.llm.base import (
     Completion,
@@ -44,46 +46,21 @@ from groundwork.retrieval.hybrid import SearchResult
 from groundwork.retrieval.memory_store import MemoryStore, memory_index
 
 PROMPT = Prompt("agent", 1, "test", "Be an agent.")
-EVERYONE = Access.of(["everyone"])
+ENGINE = {"name": "loop"}
 
 
-def make_passage(chunk_id: str, text: str = "Hotel limit: €150.") -> ScoredPassage:
-    doc_id = chunk_id.split(":")[0]
-    document = Document(
-        title=f"Policy {doc_id}",
-        collection_id="northwind",
-        doc_type="policy",
-        doc_date=date(2026, 3, 1),
-        filename="policy.md",
-        metadata={},
-        doc_id=doc_id,
-        ingested_at=datetime(2026, 3, 2, tzinfo=UTC),
-    )
-    return ScoredPassage(Chunk(chunk_id, doc_id, text, (), None, 0, 1), document, 1, 1, 0.1, 0.9)
+@pytest.fixture(autouse=True, params=["loop", "graph"])
+def engine(request: pytest.FixtureRequest) -> str:
+    """Every test here runs on both engines: they promise the same."""
+    ENGINE["name"] = request.param
+    return ENGINE["name"]
 
 
-class ScriptedRetriever:
-    """Passages by query. A query can be made slow, to finish after one asked later."""
-
-    def __init__(
-        self, found: dict[str, list[ScoredPassage]], slow: Sequence[str] = (), delay: float = 0.03
-    ) -> None:
-        self.found = found
-        self.slow = slow
-        self.delay = delay
-        self.filters: list[Filters | None] = []
-        self.running = 0
-        self.most_at_once = 0
-
-    async def retrieve(
-        self, query: str, k: int, filters: Filters | None = None, *, access: Access
-    ) -> SearchResult:
-        self.filters.append(filters)
-        self.running += 1
-        self.most_at_once = max(self.most_at_once, self.running)
-        await asyncio.sleep(self.delay if query in self.slow else 0)
-        self.running -= 1
-        return SearchResult(self.found.get(query, [])[:k], 0.9)
+def build(llm: Any, limits: AgentLimits | None = None) -> Agent | GraphAgent:
+    limits = limits or AgentLimits()
+    if ENGINE["name"] == "loop":
+        return Agent(as_task(llm, "agent"), PROMPT, limits)
+    return GraphAgent(as_task(llm, "agent"), {"agent": Worker(PROMPT)}, limits)
 
 
 def empty_store() -> MemoryStore:
@@ -103,19 +80,11 @@ async def run(
     **limits: Any,
 ) -> tuple[list[AgentEvent], AgentFinished, FakeLLM]:
     llm = FakeLLM(replies)
-    agent = Agent(as_task(llm, "agent"), PROMPT, AgentLimits(**limits))
+    agent = build(llm, AgentLimits(**limits))
     events = [e async for e in agent.run("What is it?", tools or toolbox(), history)]
     finished = events[-1]
     assert isinstance(finished, AgentFinished)
     return events, finished, llm
-
-
-def search(query: str, call_id: str = "call-1", **arguments: Any) -> Completion:
-    return tool_call("search_docs", call_id, query=query, **arguments)
-
-
-def calls(*blocks: ToolUseBlock) -> Completion:
-    return Completion(blocks, "tool_use")
 
 
 def tool_results(llm: FakeLLM) -> list[ToolResultBlock]:
@@ -219,7 +188,7 @@ async def test_a_slow_model_is_cut_off_at_the_timeout() -> None:
             async for event in super().stream(*args, **kwargs):
                 yield event
 
-    agent = Agent(as_task(SlowLLM(["Late."])), PROMPT, AgentLimits(timeout_seconds=0.05))
+    agent = build(SlowLLM(["Late."]), AgentLimits(timeout_seconds=0.05))
     events = [e async for e in agent.run("?", toolbox())]
 
     assert isinstance(events[-1], AgentFinished)
@@ -268,7 +237,7 @@ async def test_a_call_the_provider_rejected_is_explained_to_the_model_and_costs_
 
 
 def test_the_schemas_sent_state_types_and_leave_limits_to_our_own_validation() -> None:
-    sent = json.dumps([spec.input_schema for spec in toolbox().specs])
+    sent = json.dumps([spec.input_schema for spec in toolbox().specs()])
 
     for limit in ("maximum", "minimum", "maxLength", "minLength", "additionalProperties"):
         assert limit not in sent

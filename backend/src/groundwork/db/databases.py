@@ -20,7 +20,9 @@ from groundwork.retrieval.indexes import HNSW_INDEX_PREFIX
 # indexes or conversations. Conversations name their user without a foreign key, so they are
 # listed themselves. The answer cache too: its keys name index ids and generations, which a new
 # index in an emptied database can reach again.
-EMPTIED_TABLES = "indexes, documents, collections, users, conversations, answer_cache"
+EMPTIED_TABLES = (
+    "indexes, documents, collections, users, conversations, answer_cache, approvals, mcp_tokens"
+)
 
 
 class WrongDatabaseError(RuntimeError):

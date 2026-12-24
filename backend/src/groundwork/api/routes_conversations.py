@@ -5,7 +5,7 @@ an id reveals nothing about whether it exists.
 """
 
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
 from typing import Annotated, Any
 from uuid import UUID
@@ -14,13 +14,17 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 
-from groundwork.agent.loop import StepStarted, ToolCalled, ToolReturned, step_record
+from groundwork.agent.approvals import Approval
+from groundwork.agent.loop import StepStarted, ToolCalled, ToolReturned
+from groundwork.agent.model_call import step_record
 from groundwork.api import sse
 from groundwork.api.answers import to_passage
-from groundwork.api.deps import ChatDep, ConversationsDep, CurrentUser
+from groundwork.api.deps import ChatDep, ConversationsDep, CurrentUser, OptionalApprovalsDep
 from groundwork.api.routes_ask import to_filters
 from groundwork.api.schemas import (
     AnswerEvent,
+    ApprovalEvent,
+    ApprovalResponse,
     AskStreamRequest,
     ConversationCreate,
     ConversationResponse,
@@ -33,13 +37,14 @@ from groundwork.api.schemas import (
     SourceResponse,
     StepEvent,
     StreamTimings,
+    TicketDraft,
     TokenEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
 from groundwork.llm.base import LLMError
 from groundwork.observability.tracing import request_id
-from groundwork.qa.chat import CacheHit, ChatStep, Replied, Rewritten, Routed
+from groundwork.qa.chat import CacheHit, ChatStep, Paused, Replied, Rewritten, Routed
 from groundwork.qa.conversations import Conversation, StoredMessage
 from groundwork.qa.service import Retrieval, Token
 
@@ -49,18 +54,45 @@ router = APIRouter(tags=["conversations"])
 
 ConversationId = Annotated[UUID, PathParam(description="The `id` from the conversation list.")]
 NOT_FOUND_DETAIL = "Conversation not found."
+WAITING_DETAIL = "Approve or reject the agent's draft in this conversation first."
 NOT_FOUND: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse, "description": "No such conversation of this user's."}
 }
 
 
-def conversation_response(conversation: Conversation) -> ConversationResponse:
+def conversation_response(
+    conversation: Conversation, *, waiting: bool = False
+) -> ConversationResponse:
     return ConversationResponse(
-        id=conversation.id, title=conversation.title, created_at=conversation.created_at
+        id=conversation.id,
+        title=conversation.title,
+        created_at=conversation.created_at,
+        awaiting_approval=waiting,
     )
 
 
-def message_response(message: StoredMessage) -> MessageResponse:
+def approval_response(approval: Approval, *, user_id: str) -> ApprovalResponse:
+    """As `user_id` sees it. An admin sees others' tickets, not their conversations."""
+    ticket = approval.kind == "ticket"
+    return ApprovalResponse(
+        thread_id=approval.thread_id,
+        kind=approval.kind,
+        status=approval.status,
+        ticket=TicketDraft.model_validate(approval.draft) if ticket else None,
+        memory=None if ticket else approval.draft["content"],
+        ticket_id=approval.ticket_id,
+        drafted_for=approval.user_id,
+        conversation_id=approval.conversation_id if approval.user_id == user_id else None,
+        decided_by=approval.decided_by,
+        reason=approval.reason,
+        created_at=approval.created_at,
+        decided_at=approval.decided_at,
+    )
+
+
+def message_response(
+    message: StoredMessage, approvals: Sequence[ApprovalResponse] = ()
+) -> MessageResponse:
     # Usage and the trace id are for operators; the chat gets what it shows.
     return MessageResponse(
         id=message.id,
@@ -74,6 +106,7 @@ def message_response(message: StoredMessage) -> MessageResponse:
         ),
         refusal=message.refusal,
         steps=(message.usage or {}).get("steps"),
+        approvals=list(approvals),
         created_at=message.created_at,
     )
 
@@ -97,9 +130,13 @@ async def create_conversation(
     description="The user's own conversations, the most recently active first.",
 )
 async def list_conversations(
-    conversations: ConversationsDep, user: CurrentUser
+    conversations: ConversationsDep, approvals: OptionalApprovalsDep, user: CurrentUser
 ) -> list[ConversationResponse]:
-    return [conversation_response(c) for c in await conversations.list(user.user_id)]
+    waiting = await approvals.waiting(user.user_id) if approvals is not None else set()
+    return [
+        conversation_response(c, waiting=c.id in waiting)
+        for c in await conversations.list(user.user_id)
+    ]
 
 
 @router.get(
@@ -109,12 +146,20 @@ async def list_conversations(
     responses=NOT_FOUND,
 )
 async def list_messages(
-    conversation_id: ConversationId, conversations: ConversationsDep, user: CurrentUser
+    conversation_id: ConversationId,
+    conversations: ConversationsDep,
+    approvals: OptionalApprovalsDep,
+    user: CurrentUser,
 ) -> list[MessageResponse]:
     messages = await conversations.messages(user.user_id, conversation_id)
     if messages is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
-    return [message_response(message) for message in messages]
+    asked: dict[int | None, list[ApprovalResponse]] = {}
+    if approvals is not None:
+        for approval in await approvals.in_conversation(conversation_id):
+            response = approval_response(approval, user_id=user.user_id)
+            asked.setdefault(approval.message_id, []).append(response)
+    return [message_response(message, asked.get(message.id, ())) for message in messages]
 
 
 # Safe for users whatever went wrong: provider text never reaches them (it can quote a key).
@@ -122,8 +167,8 @@ LLM_FAILED = "The language model could not answer just now. Try again shortly."
 FAILED = "Something went wrong while answering. Try again shortly."
 
 
-def to_event(step: ChatStep) -> bytes:
-    """A step of the turn as its server-sent event."""
+def to_event(step: ChatStep, user_id: str) -> bytes:
+    """A step of the turn as its server-sent event, for `user_id`."""
     match step:
         case Rewritten(question, rewritten):
             return sse.event("rewrite", RewriteEvent(question=question, rewritten=rewritten))
@@ -151,8 +196,8 @@ def to_event(step: ChatStep) -> bytes:
             return sse.event("token", TokenEvent(text=text))
         case Routed(reason):
             return sse.event("route", RouteEvent(reason=reason))
-        case StepStarted(number):
-            return sse.event("step", StepEvent(step=number))
+        case StepStarted(number, worker):
+            return sse.event("step", StepEvent(step=number, worker=worker))
         case ToolCalled(number, call):
             return sse.event(
                 "tool_call",
@@ -161,6 +206,18 @@ def to_event(step: ChatStep) -> bytes:
         case ToolReturned(number, result):
             [record] = step_record(number, [result])["calls"]
             return sse.event("tool_result", ToolResultEvent(step=number, **record))
+        case Paused(message_id, approval, rewrite, steps):
+            return sse.event(
+                "approval",
+                ApprovalEvent.model_validate(
+                    {
+                        "message_id": message_id,
+                        "approval": approval_response(approval, user_id=user_id),
+                        "rewrite": rewrite,
+                        "steps": steps,
+                    }
+                ),
+            )
         case Replied(message_id, reply, timings, cached, rewrite, steps):
             timings_ms = StreamTimings(
                 retrieval=timings.retrieval_ms,
@@ -182,14 +239,14 @@ def to_event(step: ChatStep) -> bytes:
             )
 
 
-async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
+async def events(steps: AsyncGenerator[ChatStep], user_id: str) -> AsyncIterator[bytes]:
     """The turn's events, then `done`. A failure ends them with a safe `error` instead of
     `answer`; the real error is logged. A client that leaves closes `steps`, which stores
     nothing unfinished."""
     try:
         async with aclosing(steps) as each:
             async for step in each:
-                yield to_event(step)
+                yield to_event(step, user_id)
     except LLMError as error:
         logger.error("Streamed answer failed: %s", error, exc_info=error.__cause__ or error)
         yield sse.event("error", ErrorEvent(message=LLM_FAILED))
@@ -214,6 +271,9 @@ async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
         "Then each step is a `step`, its `token`s, a `tool_call` per tool and, once all have "
         "finished, a `tool_result` for each. The last step calls no tool: its tokens preview the "
         "answer.\\n\\n"
+        "When the agent wants to create something, `approval` takes the place of `answer`: the "
+        "run waits for `POST /api/agent/{thread_id}/approve` or `/reject`, and until then the "
+        "conversation takes no other question (409).\\n\\n"
         "The question and answer are stored in the conversation once the answer is final. "
         "First questions are answered from the answer cache when the same user groups asked "
         "them, with the same filters and `top_k`, of the same index generation."
@@ -221,6 +281,7 @@ async def events(steps: AsyncGenerator[ChatStep]) -> AsyncIterator[bytes]:
     response_class=StreamingResponse,
     responses={
         **NOT_FOUND,
+        409: {"model": ErrorResponse, "description": "The conversation waits for a decision."},
         200: {"content": {sse.MEDIA_TYPE: {}}, "description": "The answer's events."},
     },
 )
@@ -228,6 +289,7 @@ async def ask_stream(
     conversation_id: ConversationId,
     request: AskStreamRequest,
     conversations: ConversationsDep,
+    approvals: OptionalApprovalsDep,
     chat: ChatDep,
     user: CurrentUser,
 ) -> StreamingResponse:
@@ -236,6 +298,8 @@ async def ask_stream(
     history = await conversations.messages(user.user_id, conversation_id)
     if conversation is None or history is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
+    if approvals is not None and conversation_id in await approvals.waiting(user.user_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, WAITING_DETAIL)
     steps = chat.ask(
         user,
         conversation,
@@ -247,4 +311,6 @@ async def ask_stream(
         # Read here: the events are sent after the request middleware has reset it.
         trace_id=request_id.get(),
     )
-    return StreamingResponse(events(steps), media_type=sse.MEDIA_TYPE, headers=sse.HEADERS)
+    return StreamingResponse(
+        events(steps, user.user_id), media_type=sse.MEDIA_TYPE, headers=sse.HEADERS
+    )

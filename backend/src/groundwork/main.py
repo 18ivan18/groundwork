@@ -12,8 +12,13 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.routing import Route
 
+from groundwork.agent.approvals import ApprovalStore
+from groundwork.agent.graph import open_checkpointer
+from groundwork.agent.user_memories import UserMemoryStore
 from groundwork.api import (
+    routes_agent,
     routes_ask,
     routes_config,
     routes_conversations,
@@ -47,6 +52,7 @@ from groundwork.ingestion.pg_jobs import PgJobQueue
 from groundwork.lab import LabRetrievers
 from groundwork.llm.base import LLMError
 from groundwork.llm.routing import LLMRouter
+from groundwork.mcp_server import MCP_PATH, McpEndpoint, McpHttp, McpTokens
 from groundwork.observability.tracing import configure_tracing, request_id, set_attributes, span
 from groundwork.qa.cache import AnswerCache
 from groundwork.qa.conversations import ConversationStore
@@ -92,12 +98,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ConversationStore(pool),
                 AnswerCache(pool),
                 pool,
+                ApprovalStore(pool, embedder, settings.embedding_model),
+                UserMemoryStore(pool, embedder, settings.embedding_model),
+                await open_checkpointer(pool, settings.database_url),
             )
         container: Container = app.state.container
         # What a process that died before publishing wrote, in every index: a sync also takes
         # documents out of the ones the app does not search.
         await container.store.publish_all()
-        factory = service_factory(settings, embedder, router=router, jobs=container.jobs)
+        factory = service_factory(
+            settings,
+            embedder,
+            router=router,
+            jobs=container.jobs,
+            checkpointer=container.checkpointer,
+            memories=container.memories,
+        )
         services = factory.services(container.store)
         source: ServicesSource = FixedServices(services)
         if container.pool is not None and isinstance(container.store, PgVectorStore):
@@ -110,7 +126,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         app.state.llm_model = services.qa.model
         app.state.rewriter = services.rewriter
-        yield
+        if container.pool is not None:
+            app.state.mcp = McpHttp(source, app.state.users, McpTokens(container.pool))
+            async with app.state.mcp.running():
+                yield
+        else:
+            yield
     finally:
         if pool is not None:
             await pool.close()
@@ -178,6 +199,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
         openapi_tags=[
             {"name": "questions", "description": "Ask questions of the library."},
             {"name": "conversations", "description": "Chats: questions with their history."},
+            {"name": "agent", "description": "Approve or reject what the agent asks to do."},
             {"name": "documents", "description": "List the library and add to it."},
             {"name": "jobs", "description": "Ingestion jobs: progress, retry and cancel."},
             {"name": "health", "description": "Service status."},
@@ -199,6 +221,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     # Set by the lifespan; tests that skip it override the dependencies that need it.
     app.state.services = None
     app.state.lab = None
+    app.state.mcp = None
 
     app.add_middleware(
         CORSMiddleware,
@@ -224,6 +247,7 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
         routes_config,
         routes_ask,
         routes_conversations,
+        routes_agent,
         routes_documents,
         routes_library,
         routes_jobs,
@@ -234,4 +258,6 @@ def create_app(settings: Settings | None = None, *, store: ChunkStore | None = N
     # Admin only, and for anyone else, signed in or not, exactly an unknown route: no 401.
     for lab in (routes_lab, routes_evals):
         app.include_router(lab.router, prefix="/api", dependencies=[Depends(require_admin)])
+    # The MCP server, for other programs. It has its own sign-in: a bearer token per user.
+    app.router.routes.append(Route(MCP_PATH, endpoint=McpEndpoint(app.state)))
     return app

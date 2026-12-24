@@ -520,7 +520,7 @@ async def test_the_agent_s_steps_are_streamed_stored_and_read_back(agent_chat: A
     assert called["arguments"] == {"query": "anvils"}
     assert called["id"] == returned["id"] and returned["ok"] is True
     answer = payload(events, "answer")
-    assert (answer["answer"], answer["prompt_version"]) == ("Anvils sell [1].", "agent-1")
+    assert (answer["answer"], answer["prompt_version"]) == ("Anvils sell [1].", "agent-2")
     [stored] = answer["steps"]
     assert stored["step"] == 1 and stored["calls"][0]["name"] == "search_docs"
     messages = (

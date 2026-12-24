@@ -4,7 +4,9 @@ from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request, status
 
+from groundwork.agent.approvals import ApprovalStore
 from groundwork.agent.service import AgentService
+from groundwork.agent.user_memories import UserMemoryStore
 from groundwork.api.answers import render_reply
 from groundwork.auth import Authenticator, UnauthenticatedError
 from groundwork.config import Settings
@@ -87,6 +89,24 @@ def get_conversations(request: Request) -> ConversationStore:
     return conversations
 
 
+def get_approvals(request: Request) -> ApprovalStore:
+    approvals = get_container(request).approvals
+    if approvals is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Approvals are not available.")
+    return approvals
+
+
+def get_optional_approvals(request: Request) -> ApprovalStore | None:
+    return get_container(request).approvals
+
+
+def get_memories(request: Request) -> UserMemoryStore:
+    memories = get_container(request).memories
+    if memories is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Memories are not available.")
+    return memories
+
+
 def get_agent(services: ServicesDep) -> AgentService | None:
     """None when no model is configured for it."""
     return None if services is None else services.agent
@@ -128,6 +148,9 @@ QAServiceDep = Annotated[QAService, Depends(get_qa_service)]
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 RewriterDep = Annotated[QueryRewriter, Depends(get_rewriter)]
 AgentDep = Annotated[AgentService | None, Depends(get_agent)]
+ApprovalsDep = Annotated[ApprovalStore, Depends(get_approvals)]
+OptionalApprovalsDep = Annotated[ApprovalStore | None, Depends(get_optional_approvals)]
+MemoriesDep = Annotated[UserMemoryStore, Depends(get_memories)]
 AnswerCacheDep = Annotated[AnswerCache | None, Depends(get_answer_cache)]
 
 
@@ -138,6 +161,7 @@ def get_chat(
     cache: AnswerCacheDep,
     store: StoreDep,
     agent: AgentDep,
+    approvals: OptionalApprovalsDep,
 ) -> ChatService:
     return ChatService(
         service,
@@ -147,6 +171,7 @@ def get_chat(
         render=render_reply,
         cache=cache,
         agent=agent,
+        approvals=approvals,
     )
 
 

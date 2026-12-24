@@ -119,6 +119,15 @@ class ConversationStore:
             )
             return [_message(row) for row in await cursor.fetchall()]
 
+    async def message(self, message_id: int) -> StoredMessage | None:
+        """Takes no user, like `add_message`."""
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                f"SELECT {_MESSAGE} FROM messages WHERE id = %s", (message_id,)
+            )
+            row = await cursor.fetchone()
+        return _message(row) if row else None
+
     async def add_message(
         self,
         conversation_id: uuid.UUID,
@@ -149,6 +158,24 @@ class ConversationStore:
             row = await cursor.fetchone()
         assert row is not None
         return _message(row)
+
+    async def finish_message(
+        self,
+        message_id: int,
+        content: str,
+        *,
+        sources: Sources | None,
+        refusal: str | None,
+        usage: dict[str, Any] | None,
+    ) -> None:
+        """Fill in the answer of a run that had paused. Its place and time stay. Takes no user,
+        like `add_message`."""
+        async with self._pool.connection() as connection:
+            await connection.execute(
+                "UPDATE messages SET content = %s, sources = %s, refusal = %s, usage = %s "
+                "WHERE id = %s",
+                (content, _json(sources), refusal, _json(usage), message_id),
+            )
 
     async def set_title_if_empty(self, conversation_id: uuid.UUID, title: str) -> None:
         async with self._pool.connection() as connection:
