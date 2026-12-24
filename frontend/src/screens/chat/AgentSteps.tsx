@@ -5,17 +5,27 @@ import type { LiveCall, LiveStep } from "./turns";
 
 /** What the agent did (02-chat-agent.html): each step's tool calls and their results, open while
  * it works and folded once it has finished. Ticket drafts are never folded away. */
-export function AgentSteps({ steps, running }: { steps: LiveStep[]; running: boolean }) {
+export function AgentSteps({
+  steps,
+  running,
+  paused = false,
+}: {
+  steps: LiveStep[];
+  running: boolean;
+  /** A call without a result waits for the user, not for the tool. */
+  paused?: boolean;
+}) {
   const drafts = steps.flatMap(({ calls }) => calls.flatMap((call) => call.result?.draft ?? []));
   return (
     <div className="flex flex-col gap-3">
       <ol aria-label="Agent steps" className="flex flex-col gap-2 border-l-2 pl-4">
-        {steps.map(({ step, calls }) => (
+        {steps.map(({ step, worker, calls }) => (
           <li key={step} className="text-[13px]">
             {/* Remounted when the run ends, which folds it; the reader can still open it. */}
             <details key={String(running)} open={running}>
               <summary className="min-h-6 cursor-pointer font-medium">
-                Step {step} · {stepTitle(calls)}
+                Step {step} · {worker && `${worker} · `}
+                {stepTitle(calls)}
               </summary>
               <ul className="mt-1.5 flex flex-col gap-1.5">
                 {calls.map((call) => (
@@ -26,7 +36,7 @@ export function AgentSteps({ steps, running }: { steps: LiveStep[]; running: boo
                     <span
                       className={call.result?.ok === false ? "text-error-fg" : "text-muted-foreground"}
                     >
-                      {call.result ? call.result.summary : "Running…"}
+                      {call.result?.summary ?? (paused ? "Waiting for your approval" : "Running…")}
                     </span>
                   </li>
                 ))}

@@ -23,6 +23,7 @@ class UserMemory:
     id: int
     content: str
     source: str
+    conversation_title: str | None
     created_at: datetime
 
 
@@ -58,8 +59,10 @@ class UserMemoryStore:
         """Newest first."""
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
-                "SELECT id, content, source, created_at FROM user_memories WHERE user_id = %s "
-                "ORDER BY id DESC",
+                "SELECT m.id, m.content, m.source, c.title, m.created_at FROM user_memories m "
+                "JOIN approvals a ON a.id = m.approval_id "
+                "LEFT JOIN conversations c ON c.id = a.conversation_id "
+                "WHERE m.user_id = %s ORDER BY m.id DESC",
                 (user_id,),
             )
             return [UserMemory(*row) for row in await cursor.fetchall()]

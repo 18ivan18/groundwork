@@ -275,10 +275,9 @@ after Groq rate-limited the primary. Highlights were checked by hand on the 40 s
 with support but nothing highlighted. The deterministic matcher does well on filings and policies
 (numbers to match) and misses paraphrased prose: 10 of the 15 misses are in the books.
 
-### The agent (M8)
+### The agent (M8, M9)
 
-A question that needs several searches, a calculation or a ticket goes to an agent: our own loop
-(`backend/src/groundwork/agent/loop.py`), with no framework. A small model routes each question while
+A question that needs several searches, a calculation or a ticket goes to an agent. A small model routes each question while
 plain RAG is already searching, and "Agent mode" in the chat skips that choice.
 
 | Tool | What it does |
@@ -286,13 +285,22 @@ plain RAG is already searching, and "Agent mode" in the chat skips that choice.
 | `search_docs` | The same hybrid search as plain RAG, within the filters the user chose |
 | `get_passage`, `get_document_outline`, `list_documents` | Read around a passage, or see what there is |
 | `calculate` | Arithmetic only, evaluated from the syntax tree |
-| `create_ticket` | Returns a draft. Nothing is created |
+| `create_ticket`, `remember` | Pause the run and ask. Nothing is created unless the user approves |
 
 Every tool runs as the user who asked, and a restricted document answers exactly as a missing one.
 The answer may cite only passages a tool returned. A run stops without an answer at 8 steps, 40,000
 tokens or 180 s (`AGENT_*` in `.env`). The router's accuracy and speed are in
 [agent_results.md](backend/eval/agent_results.md); the agent has **not yet been compared with plain
-RAG** on the multi-hop questions.
+RAG** on the multi-hop questions, nor its engines with each other.
+
+`AGENT_ENGINE` picks who runs it: a LangGraph graph (default), the same with a supervisor over a
+researcher and a writer, or our own loop, which cannot pause. A paused run is saved in Postgres and
+survives a restart. [AGENTS.md](docs/AGENTS.md) compares the three and explains the approval flow.
+
+### MCP
+
+Claude Code, Claude Desktop and other MCP clients can search the library as one user, with that
+user's access: see [MCP.md](docs/MCP.md).
 
 ## How hallucination is limited
 

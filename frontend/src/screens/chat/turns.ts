@@ -2,7 +2,9 @@
 // API; the turn being asked is built up from the stream's events by applyEvent.
 import type {
   AgentCall,
+  AgentStep,
   AnswerEvent,
+  Approval,
   AskFilters,
   Message,
   Passage,
@@ -15,6 +17,7 @@ export type LiveCall = Pick<AgentCall, "id" | "name" | "arguments"> & { result: 
 
 export interface LiveStep {
   step: number;
+  worker: string | null;
   calls: LiveCall[];
 }
 
@@ -29,7 +32,11 @@ export type TurnStatus =
   | "searching"
   /** The model is writing; `preview` holds its unchecked text. */
   | "writing"
+  /** The agent waits for a decision on the last of `approvals`. */
+  | "paused"
   | "answered"
+  /** The user rejected what the agent asked to do, which ended the run. */
+  | "rejected"
   /** No answer: the gate or the model found the passages don't cover the question. */
   | "refused"
   | "failed"
@@ -55,6 +62,10 @@ export interface Turn {
   options: AskOptions;
   /** The agent's steps that called tools; null when plain RAG answers. */
   steps: LiveStep[] | null;
+  /** Who makes the agent's model call in progress, when a supervisor shares the work. */
+  worker: string | null;
+  /** What the agent asked approval for, in order. */
+  approvals: Approval[];
   /** Why the agent took it; null for plain RAG and for saved turns. */
   routeReason: string | null;
   /** Facts about how a streamed answer was made; null for saved turns. */
@@ -78,6 +89,8 @@ export function newTurn(question: string, options: AskOptions = {}): Turn {
     error: null,
     options,
     steps: null,
+    worker: null,
+    approvals: [],
     routeReason: null,
     run: null,
   };
@@ -85,8 +98,20 @@ export function newTurn(question: string, options: AskOptions = {}): Turn {
 
 export const isInProgress = (turn: Turn) => turn.status === "searching" || turn.status === "writing";
 
-/** Fold one stream event into the turn being asked. */
+/** The last request, which was the one waiting, as it is now that it was decided. */
+function withDecision(approvals: Approval[], decided: Approval): Approval[] {
+  return [...approvals.slice(0, -1), decided];
+}
+
+/** Fold one stream event into the turn being asked or resumed. */
 export function applyEvent(turn: Turn, event: StreamEvent): Turn {
+  if (event.type === "approved" && turn.status === "paused") {
+    return {
+      ...turn,
+      status: "searching",
+      approvals: withDecision(turn.approvals, event.data),
+    };
+  }
   if (!isInProgress(turn)) return turn;
   switch (event.type) {
     case "rewrite":
@@ -101,7 +126,7 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
       return { ...turn, routeReason: event.data.reason, steps: [] };
     case "step":
       // Text written before a tool call was not the answer.
-      return { ...turn, status: "searching", preview: "" };
+      return { ...turn, status: "searching", preview: "", worker: event.data.worker };
     case "tool_call": {
       const { step, ...call } = event.data;
       const steps = turn.steps ?? [];
@@ -112,25 +137,13 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
         preview: "",
         steps: [
           ...steps.filter((known) => known.step !== step),
-          { step, calls: [...calls, { ...call, result: null }] },
+          { step, worker: turn.worker, calls: [...calls, { ...call, result: null }] },
         ],
       };
     }
     case "tool_result": {
       const { step, ...result } = event.data;
-      return {
-        ...turn,
-        steps: (turn.steps ?? []).map((known) =>
-          known.step !== step
-            ? known
-            : {
-                ...known,
-                calls: known.calls.map((call) =>
-                  call.id === result.id ? { ...call, result } : call,
-                ),
-              },
-        ),
-      };
+      return { ...turn, steps: withResult(turn, step, result) };
     }
     case "token":
       return { ...turn, status: "writing", preview: turn.preview + event.data.text };
@@ -156,6 +169,18 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
         },
       };
     }
+    case "approval": {
+      const { data } = event;
+      return {
+        ...turn,
+        status: "paused",
+        preview: "",
+        rewrite: data.rewrite ?? turn.rewrite,
+        approvals: [...turn.approvals, data.approval],
+      };
+    }
+    case "approved":
+      return turn;
     case "error":
       // The partial preview goes: it was never checked.
       return { ...turn, status: "failed", preview: "", error: event.data.message };
@@ -164,10 +189,32 @@ export function applyEvent(turn: Turn, event: StreamEvent): Turn {
   }
 }
 
-function finishedSteps(steps: AnswerEvent["steps"]): LiveStep[] | null {
+/** The turn's steps with one call's result. A run resumed after a reload has no call waiting for
+ * it: the saved steps hold only calls that had finished. */
+function withResult(turn: Turn, step: number, result: AgentCall): LiveStep[] {
+  const steps = turn.steps ?? [];
+  const known = steps.find((each) => each.step === step) ?? {
+    step,
+    worker: turn.worker,
+    calls: [],
+  };
+  const call = { ...result, result };
+  const calls = known.calls.some((each) => each.id === result.id)
+    ? known.calls.map((each) => (each.id === result.id ? call : each))
+    : [...known.calls, call];
+  return [...steps.filter((each) => each.step !== step), { ...known, calls }];
+}
+
+/** The turn once its request was rejected. */
+export function rejectTurn(turn: Turn, rejected: Approval): Turn {
+  return { ...turn, status: "rejected", approvals: withDecision(turn.approvals, rejected) };
+}
+
+function finishedSteps(steps: AgentStep[] | null): LiveStep[] | null {
   return (
-    steps?.map(({ step, calls }) => ({
+    steps?.map(({ step, worker, calls }) => ({
       step,
+      worker,
       calls: calls.map((call) => ({ ...call, result: call })),
     })) ?? null
   );
@@ -200,11 +247,21 @@ export function turnsFromMessages(messages: Message[]): Turn[] {
       turns.push(turn);
     }
     const refused = message.refusal !== null;
+    const decision = message.approvals.at(-1)?.status;
+    const status =
+      decision === "pending"
+        ? "paused"
+        : decision === "rejected"
+          ? "rejected"
+          : refused
+            ? "refused"
+            : "answered";
     turns[turns.length - 1] = {
       ...turn,
       rewrite: turn.rewrite ?? message.rewrite,
-      status: refused ? "refused" : "answered",
+      status,
       answer: refused ? "" : message.content,
+      approvals: message.approvals,
       sources: message.sources ?? [],
       refusal: message.refusal,
       steps: finishedSteps(message.steps),

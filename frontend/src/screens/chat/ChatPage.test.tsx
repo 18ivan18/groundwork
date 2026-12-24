@@ -5,6 +5,7 @@ import type { Conversation, Message } from "@/api/types";
 import { json, liveStream, mockApi, requestsTo, type FakeRequest } from "@/test/api";
 import {
   asPassage,
+  makeApproval,
   makeAnswerEvent,
   makeConversation,
   makeMessage,
@@ -421,7 +422,7 @@ describe("chat: the agent", () => {
 
     await ask("Compare the limits");
     await send(stream, "route", { reason: "It compares two policies." });
-    await send(stream, "step", { step: 1 });
+    await send(stream, "step", { step: 1, worker: null });
     await send(stream, "token", { text: "Let me look." });
     expect(screen.getByTestId("answer-preview").textContent).toContain("Let me look.");
     await send(stream, "tool_call", { step: 1, ...search });
@@ -446,7 +447,7 @@ describe("chat: the agent", () => {
       makeAnswerEvent({
         answer: "It rose [1].",
         prompt_version: "agent-1",
-        steps: [{ step: 1, calls: [found, failed] }],
+        steps: [{ step: 1, worker: null, calls: [found, failed] }],
       }),
     );
     await send(stream, "done");
@@ -482,7 +483,7 @@ describe("chat: the agent", () => {
           role: "assistant",
           content: "I drafted a ticket.",
           sources: [],
-          steps: [{ step: 1, calls: [ticket] }],
+          steps: [{ step: 1, worker: null, calls: [ticket] }],
         }),
       ],
     });
@@ -512,5 +513,172 @@ describe("chat: the agent", () => {
 
     expect(screen.getByText("The agent stopped before it had an answer.")).toBeTruthy();
     expect(screen.queryByText(code)).toBeNull();
+  });
+});
+
+describe("chat: a run that waits for approval", () => {
+  const call = { id: "t", name: "create_ticket", arguments: { title: "Update" } };
+  const created = { ...call, ok: true, summary: "Ticket #7 created", duration_ms: 1, draft: null };
+  const approved = makeApproval({ status: "approved", ticket_id: 7, decided_by: "alice" });
+  const waiting = [
+    makeMessage({ id: 1, content: "Create a ticket" }),
+    makeMessage({
+      id: 2, role: "assistant", content: "", sources: [], steps: [], approvals: [makeApproval()],
+    }),
+  ];
+  const card = () => screen.findByRole("region", { name: "Ticket for approval" });
+  const question = () => screen.getByRole("textbox", { name: "Question" }) as HTMLInputElement;
+
+  async function openWaiting(extra: Record<string, unknown> = {}) {
+    const resumed = liveStream();
+    const fetchMock = chatApi({
+      "GET /api/conversations/c-1/messages": waiting,
+      "POST /api/agent/t-1/approve": () => resumed.response,
+      ...extra,
+    });
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    return { resumed, fetchMock, shown: await card() };
+  }
+
+  it("pauses on the draft, takes no other question, and goes on once approved", async () => {
+    const asked = liveStream();
+    const resumed = liveStream();
+    chatApi({
+      "POST /api/conversations/c-1/ask/stream": () => asked.response,
+      "POST /api/agent/t-1/approve": () => resumed.response,
+    });
+    await renderApp("/chat");
+    await openConversation("Hotel limits");
+    await screen.findByText("How much can I spend on a hotel night?");
+    await ask("Create a ticket");
+    await send(asked, "route", { reason: "It creates a ticket." });
+    await send(asked, "step", { step: 1, worker: null });
+    await send(asked, "tool_call", { step: 1, ...call });
+    await send(asked, "approval", {
+      message_id: 2, approval: makeApproval(), rewrite: null, steps: [],
+    });
+    await send(asked, "done");
+
+    const shown = await card();
+    expect(within(shown).getByText("Awaiting your approval")).toBeTruthy();
+    expect(screen.getByText("Paused: waiting for your approval")).toBeTruthy();
+    expect(screen.getByText("Waiting for your approval")).toBeTruthy();
+    expect(question().disabled).toBe(true);
+
+    fireEvent.click(within(shown).getByRole("button", { name: "Approve and create" }));
+    await send(resumed, "approved", approved);
+    expect(await screen.findByText("Ticket #7 created")).toBeTruthy();
+    // Stopping would only stop showing a run that the server finishes anyway.
+    expect((screen.getByRole("button", { name: "Working…" }) as HTMLButtonElement).disabled).toBe(true);
+    await send(resumed, "tool_result", { step: 1, ...created });
+    await send(resumed, "step", { step: 2, worker: null });
+    await send(resumed, "token", { text: "Done" });
+    await send(
+      resumed,
+      "answer",
+      makeAnswerEvent({
+        answer: "Ticket #7 was created.", sources: [], retrieved: [],
+        steps: [{ step: 1, worker: null, calls: [created] }],
+      }),
+    );
+    await send(resumed, "done");
+
+    expect(screen.getByText("Ticket #7 was created.")).toBeTruthy();
+    expect(within(await card()).queryByRole("button")).toBeNull();
+    expect(question().disabled).toBe(false);
+  });
+
+  it("resumes a run found waiting after a reload, with the draft as edited", async () => {
+    const { resumed, fetchMock, shown } = await openWaiting();
+
+    fireEvent.click(within(shown).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(shown).getByRole("textbox", { name: "Title" }), {
+      target: { value: "Raise both limits" },
+    });
+    fireEvent.change(within(shown).getByRole("combobox", { name: "Priority" }), {
+      target: { value: "high" },
+    });
+    fireEvent.click(within(shown).getByRole("button", { name: "Approve and create" }));
+    await send(resumed, "approved", approved);
+    await send(resumed, "tool_result", { step: 1, ...created });
+
+    const [sent] = requestsTo(fetchMock, "/api/agent/t-1/approve");
+    expect(sent).toBeTruthy();
+    const body = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/approve"))?.[1]?.body;
+    expect(JSON.parse(String(body))).toEqual({
+      draft: { ...makeApproval().ticket, title: "Raise both limits", priority: "high" },
+    });
+    // Shown once, in its place, with the call that had been waiting.
+    expect(screen.getAllByText("Create a ticket")).toHaveLength(1);
+    expect(screen.getAllByText("Ticket #7 created").length).toBeGreaterThan(0);
+  });
+
+  it("says what went wrong when the server refuses, and still waits", async () => {
+    const { shown } = await openWaiting({
+      "POST /api/agent/t-1/approve": () =>
+        json({ detail: "This was already approved or rejected." }, { status: 409 }),
+    });
+
+    fireEvent.click(within(shown).getByRole("button", { name: "Approve and create" }));
+
+    expect(await within(shown).findByRole("alert")).toBeTruthy();
+    expect(within(shown).getByText("This was already approved or rejected.")).toBeTruthy();
+    expect(question().disabled).toBe(true);
+  });
+
+  it("rejects with a reason, creates nothing, and takes questions again", async () => {
+    const rejected = makeApproval({
+      status: "rejected", decided_by: "alice", reason: "Not my call",
+    });
+    const { fetchMock, shown } = await openWaiting({
+      "POST /api/agent/t-1/reject": () => rejected,
+    });
+
+    fireEvent.click(within(shown).getByRole("button", { name: "Reject" }));
+    fireEvent.change(within(shown).getByRole("textbox", { name: "Reason (optional)" }), {
+      target: { value: " Not my call " },
+    });
+    fireEvent.click(within(shown).getByRole("button", { name: "Reject the ticket" }));
+
+    expect(await screen.findByText("Rejected")).toBeTruthy();
+    expect(screen.getByText(/rejected by alice · “Not my call”/)).toBeTruthy();
+    expect(question().disabled).toBe(false);
+    const body = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/reject"))?.[1]?.body;
+    expect(JSON.parse(String(body))).toEqual({ reason: "Not my call" });
+  });
+
+  it("does not offer to ask again when the connection is lost after approving", async () => {
+    const { resumed, shown } = await openWaiting();
+    fireEvent.click(within(shown).getByRole("button", { name: "Approve and create" }));
+    await send(resumed, "approved", approved);
+    await send(resumed, "error", { message: "The connection was lost." });
+
+    expect(screen.getByText(/What you approved was created/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("marks the conversation in the list, and a link opens it", async () => {
+    chatApi({
+      "GET /api/conversations": [makeConversation({ awaiting_approval: true })],
+      "GET /api/conversations/c-1/messages": waiting,
+    });
+    await renderApp("/chat?conversation=c-1");
+
+    expect(await card()).toBeTruthy();
+    expect(await screen.findByText("Agent · awaiting approval")).toBeTruthy();
+  });
+
+  it("names the worker of each step when a supervisor shares the work", async () => {
+    const step = { step: 1, worker: "researcher", calls: [created] };
+    await openWaiting({
+      "GET /api/conversations/c-1/messages": [
+        waiting[0],
+        makeMessage({ id: 2, role: "assistant", content: "Done.", sources: [], steps: [step],
+          approvals: [approved] }),
+      ],
+    });
+
+    expect(screen.getByText(/Step 1 · researcher · create_ticket/)).toBeTruthy();
   });
 });

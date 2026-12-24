@@ -4,6 +4,21 @@ Written by `eval/run_agent_eval.py score` from the run `agent-1`.
 
 ## Router
 
+**route-3 is not finished: 26 of 49 questions asked.** On the 26 that route-2 was also asked, route-3 has 25 right and route-2 25.
+
+### route-3
+
+25/26 right, with `openai/gpt-oss-20b`. Median 356 ms, 95th percentile 539 ms; 0 took longer than the 4 s after which the app goes to plain RAG.
+
+| Belongs to | Routed to rag | Routed to agent |
+|---|---|---|
+| rag | 24 | 0 |
+| agent | 1 | 1 |
+
+Wrong:
+
+- k8s-26 to rag: Which Service type is the default, and from which port range are NodePorts allocated? (*Because it asks for a single fact.*)
+
 ### route-2
 
 39/46 right, with `openai/gpt-oss-20b`. Median 254 ms, 95th percentile 500 ms; 0 took longer than the 4 s after which the app goes to plain RAG.
@@ -43,6 +58,6 @@ Wrong:
 - bk-12 to rag: What happened to the engineer's thumb, and what was the engineer's name? (*It asks for a specific fact about a single event.*)
 - bk-13 to rag: Where do Elizabeth Bennet and Mr. Darcy each live: what are their homes called? (*It is a single fact question.*)
 
-## Agent against plain RAG, multi-hop questions
+## The agent's engines against plain RAG, multi-hop questions
 
 Not measured yet: `uv run python eval/run_agent_eval.py ask`.

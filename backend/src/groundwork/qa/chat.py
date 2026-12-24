@@ -165,6 +165,13 @@ class Paused:
 
 
 @dataclass(frozen=True)
+class Approved:
+    """What was approved now exists, and its run resumes."""
+
+    approval: Approval
+
+
+@dataclass(frozen=True)
 class Routed:
     """The agent takes the question, and why."""
 
@@ -181,6 +188,7 @@ ChatStep = (
     | ToolCalled
     | ToolReturned
     | Paused
+    | Approved
     | Replied
 )
 
@@ -381,6 +389,7 @@ class ChatService:
         says in our own words what was created."""
         assert self._agent is not None and self._approvals is not None
         assert approved.message_id is not None and approved.conversation_id is not None
+        yield Approved(approved)
         message_id = approved.message_id
         messages = await self._conversations.messages(user.user_id, approved.conversation_id)
         questions = [m for m in messages or [] if m.role == "user" and m.id < message_id]

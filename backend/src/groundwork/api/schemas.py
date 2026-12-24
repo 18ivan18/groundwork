@@ -483,6 +483,7 @@ class MemoryResponse(BaseModel):
     id: int = Field(description="For deleting it.")
     content: str = Field(description="What the agent remembers.")
     source: str = Field(description="Where it came from: `conversation:<id>`.")
+    conversation_title: str | None = Field(description="That conversation's title, if it has one.")
     created_at: datetime = Field(description="When it was approved.")
 
 

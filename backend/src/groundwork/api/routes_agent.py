@@ -50,9 +50,10 @@ async def _pending(approvals: ApprovalStore, thread_id: str, user: User) -> Appr
     summary="Approve what the agent asks to do",
     description=(
         "Creates the ticket or memory, edited or as drafted, and resumes the run. The response "
-        "is the rest of the run as server-sent events, as `ask/stream` sends them: the call's "
-        "`tool_result`, further steps, then `answer` (or another `approval`) and `done`. The run "
-        "finishes and is stored even if the client leaves."
+        "is the rest of the run as server-sent events: `approved` with the ticket's number, "
+        "then, as `ask/stream` sends them, the call's `tool_result`, further steps, `answer` (or "
+        "another `approval`) and `done`. The run finishes and is stored even if the client "
+        "leaves."
     ),
     response_class=StreamingResponse,
     responses={
@@ -134,7 +135,13 @@ async def list_tickets(approvals: ApprovalsDep, user: CurrentUser) -> list[Appro
 )
 async def list_memories(memories: MemoriesDep, user: CurrentUser) -> list[MemoryResponse]:
     return [
-        MemoryResponse(id=m.id, content=m.content, source=m.source, created_at=m.created_at)
+        MemoryResponse(
+            id=m.id,
+            content=m.content,
+            source=m.source,
+            conversation_title=m.conversation_title,
+            created_at=m.created_at,
+        )
         for m in await memories.list(user.user_id)
     ]
 

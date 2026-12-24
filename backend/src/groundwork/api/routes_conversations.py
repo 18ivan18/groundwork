@@ -44,7 +44,7 @@ from groundwork.api.schemas import (
 )
 from groundwork.llm.base import LLMError
 from groundwork.observability.tracing import request_id
-from groundwork.qa.chat import CacheHit, ChatStep, Paused, Replied, Rewritten, Routed
+from groundwork.qa.chat import Approved, CacheHit, ChatStep, Paused, Replied, Rewritten, Routed
 from groundwork.qa.conversations import Conversation, StoredMessage
 from groundwork.qa.service import Retrieval, Token
 
@@ -206,6 +206,8 @@ def to_event(step: ChatStep, user_id: str) -> bytes:
         case ToolReturned(number, result):
             [record] = step_record(number, [result])["calls"]
             return sse.event("tool_result", ToolResultEvent(step=number, **record))
+        case Approved(approval):
+            return sse.event("approved", approval_response(approval, user_id=user_id))
         case Paused(message_id, approval, rewrite, steps):
             return sse.event(
                 "approval",

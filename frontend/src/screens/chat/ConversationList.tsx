@@ -80,7 +80,9 @@ export function ConversationList({ selectedId, onSelect }: ConversationListProps
               >
                 <span className="line-clamp-2">{conversation.title ?? UNTITLED}</span>
                 <small className="text-xs text-muted-foreground">
-                  {when(conversation.created_at, now)}
+                  {conversation.awaiting_approval
+                    ? "Agent · awaiting approval"
+                    : when(conversation.created_at, now)}
                 </small>
               </button>
             </li>

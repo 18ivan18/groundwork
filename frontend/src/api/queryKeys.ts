@@ -22,6 +22,8 @@ export const queryKeys = {
     list: () => ["conversations", "list"] as const,
     messages: (conversationId: string) => ["conversations", "messages", conversationId] as const,
   },
+  tickets: () => ["tickets"] as const,
+  memories: () => ["memories"] as const,
   jobs: {
     all: () => ["jobs"] as const,
     lists: () => ["jobs", "list"] as const,

@@ -32,7 +32,7 @@
 <div class="col">
 <div class="card pad col"><h2 style="font-size:16px">You</h2><div class="row"><span class="avatar" style="width:36px;height:36px;font-size:15px">H</span><div><b>hana</b><div class="small muted">Signed in with the X-User header (development only)</div></div></div>
 <div class="row"><span class="small muted">Groups</span><span class="chip group">everyone</span> <span class="chip group">hr</span><span class="chip private">private:hana</span></div></div>
-<div class="card pad col"><h2 style="font-size:16px">Memories</h2><p class="small muted" style="margin:0">Things the assistant was asked to remember. Each came from a conversation you approved.</p>
+<div class="card pad col"><h2 style="font-size:16px">Memories</h2><p class="small muted" style="margin:0">Things the assistant was asked to remember. Each came from a conversation and was approved by you.</p>
 <table class="t"><tbody>
 <tr><td>Prefers answers that name the policy date.</td><td class="small muted">from “Hotel limits…” · Nov 13</td><td style="text-align:right"><button class="btn sm ghost" aria-label="Delete memory"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button></td></tr>
 <tr><td>Works in the people team; usually asks about HR policies.</td><td class="small muted">from “Leave carry-over” · Nov 4</td><td style="text-align:right"><button class="btn sm ghost" aria-label="Delete memory"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button></td></tr>
@@ -41,13 +41,13 @@
 <div class="col">
 <div class="card pad col"><h2 style="font-size:16px">Connect through MCP</h2><p class="small muted" style="margin:0">Search your library from Claude Code or another MCP client. It sees only what you can see.</p>
 <label class="field"><span>Token</span><div class="row"><input class="input mono grow" value="gw_••••••••••••••3f2a" readonly><button class="btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V4h12"/></svg>Copy</button><button class="btn">Regenerate</button></div></label>
-<div class="code">claude mcp add groundwork --transport http https://localhost:8080/mcp \
+<div class="code">claude mcp add groundwork --transport http http://localhost:8080/api/mcp \
   --header "Authorization: Bearer $GROUNDWORK_TOKEN"</div></div>
 <div class="card pad col"><h2 style="font-size:16px">Usage limits</h2>
 <div class="row"><span class="grow">Questions</span><span class="mono small">23 of 60 this hour</span></div><div class="progress"><i style="width:38%"></i></div>
 <div class="row"><span class="grow">Agent runs</span><span class="mono small">2 of 10 this hour</span></div><div class="progress"><i style="width:20%"></i></div></div>
 </div></div>
-<aside class="notes"><h3>Design notes</h3><ul><li>Admins also see a read-only Users and groups table (from <code>conf/users.yaml</code>).</li><li>Deleting a memory asks for confirmation; it is gone from future answers at once.</li><li>The MCP command is shown with the real host; the token is shown in full once, when created.</li></ul></aside>
+<aside class="notes"><h3>Design notes</h3><ul><li>Built in M9: the Memories card. The rest comes with M12; until then <code>python -m groundwork.mcp_server token</code> issues the MCP token.</li><li>Admins also see a read-only Users and groups table (from <code>conf/users.yaml</code>).</li><li>Deleting a memory asks for confirmation; it is gone from future answers at once.</li><li>The MCP command is shown with the real host; the token is shown in full once, when created.</li></ul></aside>
 <p class="footer-note">Mockup · illustrative data, not measured results · <a href="00-index.html">all screens</a></p>
 </main>
 </div>

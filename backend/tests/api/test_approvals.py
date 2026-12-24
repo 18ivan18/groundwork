@@ -119,7 +119,8 @@ async def test_a_paused_run_survives_an_api_restart(worker: Worker, pool: Pool) 
         response = await api.approve(thread)
 
         resumed = events(response)
-        assert list(resumed) == ["tool_result", "step", "token", "answer", "done"]
+        assert resumed["approved"]["ticket_id"] == 1
+        assert list(resumed) == ["approved", "tool_result", "step", "token", "answer", "done"]
         assert resumed["tool_result"]["summary"] == "Ticket #1 created"
         assert resumed["answer"]["message_id"] == waiting["id"]
         assert "Ticket #1 was created" in str(api.llm.calls[0].messages)
@@ -294,6 +295,7 @@ async def test_a_memory_is_used_until_it_is_deleted(worker: Worker, pool: Pool) 
         [memory] = await api.get("/memories")
         assert memory["content"] == "Amounts in euros, please."
         assert memory["source"].startswith("conversation:")
+        assert memory["conversation_title"] == "Remember: Amounts in euros, please."
         assert "<memory>Amounts in euros, please.</memory>" in await shown(api, "Hotel limit?")
 
         # It is hana's alone: not another user's to see, use or delete, nor the admin's.

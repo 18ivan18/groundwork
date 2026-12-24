@@ -1,4 +1,5 @@
 import type {
+  Approval,
   AnswerEvent,
   AskResponse,
   Conversation,
@@ -152,6 +153,30 @@ export function makeConversation(overrides: Partial<Conversation> = {}): Convers
     id: "c-1",
     title: "Hotel limits on business trips",
     created_at: "2026-03-02T09:30:00Z",
+    awaiting_approval: false,
+    ...overrides,
+  };
+}
+
+/** A ticket that waits for hana's decision. */
+export function makeApproval(overrides: Partial<Approval> = {}): Approval {
+  return {
+    thread_id: "t-1",
+    kind: "ticket",
+    status: "pending",
+    ticket: {
+      title: "Update hotel limits in the expense tool",
+      body: "Raise the nightly limit from 120 to 150 EUR.",
+      priority: "normal",
+    },
+    memory: null,
+    ticket_id: null,
+    drafted_for: "hana",
+    conversation_id: "c-1",
+    decided_by: null,
+    reason: null,
+    created_at: "2026-03-02T09:31:00Z",
+    decided_at: null,
     ...overrides,
   };
 }
@@ -165,6 +190,7 @@ export function makeMessage(overrides: Partial<Message> = {}): Message {
     sources: null,
     refusal: null,
     steps: null,
+    approvals: [],
     created_at: "2026-03-02T09:30:00Z",
     ...overrides,
   };

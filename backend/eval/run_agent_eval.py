@@ -1,18 +1,19 @@
-"""The agent against plain RAG, and the router (M8). Run from backend/:
+"""The agent's engines against plain RAG, and the router (M8, M9). Run from backend/:
 
     uv run python eval/run_agent_eval.py route     # small model only: one short call a question
-    uv run python eval/run_agent_eval.py ask       # both arms on the multi-hop questions
+    uv run python eval/run_agent_eval.py ask       # every arm on the multi-hop questions
     uv run python eval/run_agent_eval.py score     # offline: writes eval/agent_results.md
 
 `route` asks the router for every multi-hop question, a fixed sample of the single-fact ones and
 the hand-labelled requests of eval/routes.jsonl, and times it. Contradiction, injection and
 unanswerable questions are left out: either route is defensible for them.
 
-`ask` answers each multi-hop question twice from the app's active index, as the question's user and
-within its collection: once by plain RAG, once by the agent. Answers are appended to
-eval/agent_runs/<run>.jsonl, so a run stopped by a rate limit (exit status 2) resumes. An agent
-run takes several calls of up to about 8,000 tokens each: on Groq's free tier the whole set needs
-more than one day's quota.
+`ask` answers each multi-hop question from the app's active index, as the question's user and
+within its collection, once per arm: plain RAG and the three engines of AGENT_ENGINE. `--arms rag
+graph` asks only those. The engines run without approvals or memories, so a ticket stays a draft.
+Answers are appended to eval/agent_runs/<run>.jsonl, so a run stopped by a rate limit (exit status
+2) resumes. An agent run takes several calls of up to about 8,000 tokens each: on Groq's free tier
+the whole set needs several days' quota.
 """
 
 import argparse
@@ -22,7 +23,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,11 +46,18 @@ from groundwork.agent.loop import AgentFinished
 from groundwork.agent.router import ROUTE_TIMEOUT_SECONDS, AgentRouter
 from groundwork.agent.service import AgentService
 from groundwork.config import Settings
-from groundwork.container import build_router, build_services, open_app_store
+from groundwork.container import (
+    Services,
+    build_agent,
+    build_router,
+    build_services,
+    open_app_store,
+)
 from groundwork.domain.models import Access, SearchFilters
 from groundwork.ingestion.corpora_bundle import ensure_corpora
 from groundwork.ingestion.corpus import corpus_entries
 from groundwork.llm.base import LLMError, RateLimitError
+from groundwork.llm.routing import LLMRouter
 from groundwork.prompts.loader import load_prompt
 from groundwork.qa.service import Answer, QAService
 
@@ -58,7 +66,8 @@ RUNS_DIR = EVAL_DIR / "agent_runs"
 RESULTS = EVAL_DIR / "agent_results.md"
 ROUTES = EVAL_DIR / "routes.jsonl"
 SINGLE_SAMPLE = 24
-ARMS = ("rag", "agent")
+ENGINES = ("loop", "graph", "supervisor")
+ARMS = ("rag", *ENGINES)
 # Seconds between router calls: the free tier allows about ten a minute.
 ROUTE_PAUSE = 6.5
 
@@ -126,6 +135,30 @@ def route_section(records: Sequence[Record]) -> str:
     return "\n\n".join(prompt_section([r for r in routed if r["prompt"] == p]) for p in prompts)
 
 
+def unfinished_routes(records: Sequence[Record], cases: Sequence[Record]) -> str:
+    """A warning when the newest prompt was not asked everything: its share is of fewer questions,
+    so it can't be read against an older prompt's. Beside it, the older one's on the same ones."""
+    by_prompt: dict[str, dict[str, bool]] = {}
+    for r in records:
+        if r["type"] == "route":
+            by_prompt.setdefault(r["prompt"], {})[r["id"]] = r["routed"] == r["route"]
+    if not by_prompt:
+        return ""
+    *older, newest = by_prompt
+    asked = by_prompt[newest]
+    if len(asked) >= len(cases):
+        return ""
+    text = f"**{newest} is not finished: {len(asked)} of {len(cases)} questions asked.**"
+    for prompt in older[-1:]:
+        same = by_prompt[prompt].keys() & asked.keys()
+        text += (
+            f" On the {len(same)} that {prompt} was also asked, {newest} has "
+            f"{sum(asked[i] for i in same)} right and {prompt} "
+            f"{sum(by_prompt[prompt][i] for i in same)}."
+        )
+    return text + "\n\n"
+
+
 def prompt_section(records: Sequence[Record]) -> str:
     rows = list({r["id"]: r for r in records}.values())
     times = [r["ms"] for r in rows]
@@ -142,7 +175,7 @@ def prompt_section(records: Sequence[Record]) -> str:
         "| Belongs to | Routed to rag | Routed to agent |",
         "|---|---|---|",
     ]
-    for wanted in ARMS:
+    for wanted in ("rag", "agent"):
         counts = Counter(r["routed"] for r in rows if r["route"] == wanted)
         lines.append(f"| {wanted} | {counts['rag']} | {counts['agent']} |")
     if wrong := [r for r in rows if r["routed"] != r["route"]]:
@@ -155,12 +188,16 @@ def prompt_section(records: Sequence[Record]) -> str:
 
 
 async def answer_with(
-    arm: str, qa: QAService, agent: AgentService, question: Question, access: Access
+    arm: str,
+    qa: QAService,
+    agents: Mapping[str, AgentService],
+    question: Question,
+    access: Access,
 ) -> tuple[Answer, list[Record]]:
     filters = SearchFilters(collections=(question.collection,))
     if arm == "rag":
         return await qa.ask(question.question, filters, access=access), []
-    run = agent.run(question.question, filters=filters, access=access)
+    run = agents[arm].run(question.question, filters=filters, access=access)
     async with aclosing(run) as events:
         async for event in events:
             if isinstance(event, AgentFinished):
@@ -168,24 +205,40 @@ async def answer_with(
     raise AssertionError("The agent's run did not finish.")
 
 
-async def ask(settings: Settings, path: Path, questions: list[Question], pace: int) -> bool:
+def agents_for(
+    arms: Sequence[str], settings: Settings, router: LLMRouter, services: Services
+) -> dict[str, AgentService]:
+    """An agent per engine asked for, all over the same retriever, models and limits."""
+    agents = {}
+    for engine in ENGINES:
+        if engine in arms:
+            chosen = settings.model_copy(update={"agent_engine": engine})
+            agent = build_agent(chosen, router, services.retriever, services.store)
+            if agent is None:
+                sys.exit("The agent or route task has no model with a key.")
+            agents[engine] = agent
+    return agents
+
+
+async def ask(
+    settings: Settings, path: Path, questions: list[Question], pace: int, arms: Sequence[str]
+) -> bool:
     router = build_router(settings)
     pacer = TokenPacer(pace)
     access = question_access(settings, questions)
     done = {(r["id"], r["arm"]) for r in read_run(path) if r["type"] == "answer"}
     async with open_app_store(settings) as opened:
         services = build_services(settings, opened.store, opened.embedder, router=router)
-        if services.agent is None:
-            sys.exit("The agent or route task has no model with a key.")
+        agents = agents_for(arms, settings, router, services)
         for question in questions:
-            for arm in ARMS:
+            for arm in arms:
                 if (question.id, arm) in done:
                     continue
                 await asyncio.to_thread(pacer.wait)
                 started = time.perf_counter()
                 try:
                     answer, steps = await answer_with(
-                        arm, services.qa, services.agent, question, access[question.id]
+                        arm, services.qa, agents, question, access[question.id]
                     )
                 except RateLimitError as error:
                     print(f"Stopped at {question.id} ({arm}): {error} Run `ask` again to resume.")
@@ -259,6 +312,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=["route", "ask", "score"])
     parser.add_argument("--run", default="agent-1", help="The run's name.")
+    parser.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS, help="For `ask`.")
     parser.add_argument("--tokens-per-minute", type=int, default=7_000)
     args = parser.parse_args()
     RUNS_DIR.mkdir(exist_ok=True)
@@ -269,7 +323,9 @@ def main() -> int:
         return 0 if asyncio.run(run_routes(path, route_cases(questions))) else 2
     settings = Settings()
     if args.command == "ask":
-        return 0 if asyncio.run(ask(settings, path, multi, args.tokens_per_minute)) else 2
+        return (
+            0 if asyncio.run(ask(settings, path, multi, args.tokens_per_minute, args.arms)) else 2
+        )
     keys = SourceKeys(corpus_entries(ensure_corpora(settings), eval_collections(questions)))
     records = read_run(path)
     text = "\n\n".join(
@@ -277,8 +333,8 @@ def main() -> int:
             "# The agent and the router",
             f"Written by `eval/run_agent_eval.py score` from the run `{args.run}`.",
             "## Router",
-            route_section(records),
-            "## Agent against plain RAG, multi-hop questions",
+            unfinished_routes(records, route_cases(questions)) + route_section(records),
+            "## The agent's engines against plain RAG, multi-hop questions",
             arm_section(records, multi, keys),
         ]
     )

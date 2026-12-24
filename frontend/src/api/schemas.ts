@@ -166,6 +166,8 @@ export const ConversationSchema = z.object({
   id: z.string(),
   title: z.string().nullable(),
   created_at: z.string(),
+  /** The agent waits here for the user's decision. */
+  awaiting_approval: z.boolean(),
 });
 
 export const ConversationListSchema = z.array(ConversationSchema);
@@ -175,6 +177,39 @@ export const TicketDraftSchema = z.object({
   body: z.string(),
   priority: z.enum(["low", "normal", "high"]),
 });
+
+/** What a paused run asks to do, or what became of it. Nothing exists unless it is approved. */
+export const ApprovalSchema = z.object({
+  thread_id: z.string(),
+  kind: z.enum(["ticket", "memory"]),
+  status: z.enum(["pending", "approved", "rejected"]),
+  /** The draft of a ticket; null for a memory. */
+  ticket: TicketDraftSchema.nullable(),
+  /** What would be remembered; null for a ticket. */
+  memory: z.string().nullable(),
+  /** Only a created ticket has a number. */
+  ticket_id: z.number().nullable(),
+  drafted_for: z.string(),
+  /** Null when it is another user's conversation. */
+  conversation_id: z.string().nullable(),
+  decided_by: z.string().nullable(),
+  reason: z.string().nullable(),
+  created_at: z.string(),
+  decided_at: z.string().nullable(),
+});
+
+export const ApprovalListSchema = z.array(ApprovalSchema);
+
+/** Something the user asked the agent to remember, and approved. */
+export const MemorySchema = z.object({
+  id: z.number(),
+  content: z.string(),
+  source: z.string(),
+  conversation_title: z.string().nullable(),
+  created_at: z.string(),
+});
+
+export const MemoryListSchema = z.array(MemorySchema);
 
 /** One tool call of the agent, and its result in one line. */
 export const AgentCallSchema = z.object({
@@ -189,7 +224,12 @@ export const AgentCallSchema = z.object({
 });
 
 /** A step of the agent. Its calls ran at the same time. */
-export const AgentStepSchema = z.object({ step: z.number(), calls: z.array(AgentCallSchema) });
+export const AgentStepSchema = z.object({
+  step: z.number(),
+  /** `researcher` or `writer` when a supervisor shares the work; null otherwise. */
+  worker: z.string().nullable(),
+  calls: z.array(AgentCallSchema),
+});
 
 export const MessageSchema = z.object({
   id: z.number(),
@@ -203,6 +243,8 @@ export const MessageSchema = z.object({
   refusal: z.string().nullable(),
   /** The agent's steps; null when plain RAG answered. */
   steps: z.array(AgentStepSchema).nullable(),
+  /** What the agent asked approval for while answering, in order. */
+  approvals: z.array(ApprovalSchema),
   created_at: z.string(),
 });
 
@@ -222,7 +264,15 @@ export const RetrievalEventSchema = z.object({
 export const RouteEventSchema = z.object({ reason: z.string() });
 
 /** `step`: a model call of the agent begins. */
-export const StepEventSchema = z.object({ step: z.number() });
+export const StepEventSchema = z.object({ step: z.number(), worker: z.string().nullable() });
+
+/** `approval`: the run waits for a decision. It takes the place of `answer`. */
+export const ApprovalEventSchema = z.object({
+  message_id: z.number(),
+  approval: ApprovalSchema,
+  rewrite: z.string().nullable(),
+  steps: z.array(AgentStepSchema),
+});
 
 /** `tool_call`: the agent asked for a tool; its `tool_result` has the same step and id. */
 export const ToolCallEventSchema = z.object({

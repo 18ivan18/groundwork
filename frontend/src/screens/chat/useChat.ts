@@ -3,7 +3,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, askStream, createConversation, listConversations, listMessages } from "@/api/client";
+import {
+  ApiError,
+  approveStream,
+  askStream,
+  createConversation,
+  listConversations,
+  listMessages,
+  rejectRun,
+} from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 
 import {
@@ -11,6 +19,7 @@ import {
   failTurn,
   isInProgress,
   newTurn,
+  rejectTurn,
   stopTurn,
   turnsFromMessages,
   type AskOptions,
@@ -23,9 +32,10 @@ export function useConversations() {
   return useQuery({ queryKey: queryKeys.conversations.list(), queryFn: listConversations });
 }
 
-export function useChat() {
+/** `initial` is the conversation to open first. */
+export function useChat(initial: string | null = null) {
   const queryClient = useQueryClient();
-  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(initial);
   const [live, setLive] = useState<Turn[]>([]);
   const stream = useRef<{ controller: AbortController; key: string } | null>(null);
 
@@ -100,6 +110,45 @@ export function useChat() {
     }
   }
 
+  /** A saved turn that goes on is shown from the stream from now on, in its place at the end. */
+  function takeOver(turn: Turn) {
+    setLive((turns) => (turns.some((each) => each.key === turn.key) ? turns : [...turns, turn]));
+  }
+
+  function refreshLists() {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.conversations.list() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.tickets() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.memories() });
+  }
+
+  /** Approve the draft a paused turn waits on, and show the rest of its run. Rejects when the
+   * server refuses: nothing was created, and the turn still waits. */
+  async function approve(turn: Turn, draft: Record<string, string>) {
+    const threadId = turn.approvals.at(-1)?.thread_id ?? "";
+    const controller = new AbortController();
+    const events = approveStream(threadId, draft, controller.signal);
+    // The first event comes once the approval is stored; before it, a refusal throws.
+    const first = await events.next();
+    stream.current = { controller, key: turn.key };
+    takeOver(turn);
+    refreshLists();
+    if (!first.done) update(turn.key, (current) => applyEvent(current, first.value));
+    void (async () => {
+      for await (const event of events) {
+        update(turn.key, (current) => applyEvent(current, event));
+      }
+      if (stream.current?.controller === controller) stream.current = null;
+      refreshLists();
+    })();
+  }
+
+  async function reject(turn: Turn, reason: string) {
+    const rejected = await rejectRun(turn.approvals.at(-1)?.thread_id ?? "", reason);
+    takeOver(turn);
+    update(turn.key, (current) => rejectTurn(current, rejected));
+    refreshLists();
+  }
+
   function stop() {
     const current = stream.current;
     if (!current) return;
@@ -107,14 +156,21 @@ export function useChat() {
     update(current.key, stopTurn);
   }
 
-  const turns = [...(messages.data ?? []), ...live];
+  const saved = (messages.data ?? []).filter(({ key }) => !live.some((turn) => turn.key === key));
+  const turns = [...saved, ...live];
   return {
     conversationId,
     open,
     messages,
     turns,
     asking: live.some(isInProgress),
+    /** A decision is needed before anything else can be asked here. */
+    paused: turns.at(-1)?.status === "paused",
+    /** An approved run goes on: stopping would only stop showing it. */
+    resuming: live.some((turn) => isInProgress(turn) && turn.approvals.length > 0),
     ask,
     stop,
+    approve,
+    reject,
   };
 }

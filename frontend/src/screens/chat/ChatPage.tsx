@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { getLibraryFacets, isNotFoundError } from "@/api/client";
@@ -18,6 +19,8 @@ import { TurnView } from "./TurnView";
 import type { AskOptions, Turn } from "./turns";
 import { useChat, useConversations } from "./useChat";
 
+const route = getRouteApi("/chat");
+
 const MIN_LENGTH = 3;
 const MAX_LENGTH = 1000;
 const HIGHLIGHT_MS = 2000;
@@ -32,7 +35,8 @@ interface Selection {
 
 /** The chat (01-chat.html): conversations, the thread with its streamed answers, and sources. */
 export function ChatPage() {
-  const chat = useChat();
+  const { conversation } = route.useSearch();
+  const chat = useChat(conversation ?? null);
   const conversations = useConversations();
   const facets = useQuery({ queryKey: queryKeys.libraryFacets(), queryFn: getLibraryFacets });
   const [collection, setCollection] = useState(ALL_COLLECTIONS);
@@ -80,6 +84,7 @@ export function ChatPage() {
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (chat.paused || chat.resuming) return;
     if (chat.asking) {
       chat.stop();
       return;
@@ -103,7 +108,14 @@ export function ChatPage() {
       <section aria-label="Thread" className="flex min-w-0 flex-auto flex-col">
         <div className="flex min-h-0 flex-auto flex-col gap-[18px] overflow-y-auto px-7 py-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold">{title}</h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-lg font-semibold">{title}</h1>
+              {chat.paused && (
+                <span className="rounded-md bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-fg">
+                  Paused: waiting for your approval
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <Label htmlFor="collection" className="font-normal text-muted-foreground">
                 Search in
@@ -150,6 +162,8 @@ export function ChatPage() {
                 setSelection({ turnKey, sourceId, at: Date.now() })
               }
               onRetry={(failed) => void chat.ask(failed.question, failed.options)}
+              onApprove={chat.approve}
+              onReject={chat.reject}
             />
           ))}
           <div ref={threadEnd} />
@@ -170,8 +184,13 @@ export function ChatPage() {
               maxLength={MAX_LENGTH}
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
+              disabled={chat.paused}
               placeholder={
-                turns.length > 0 ? "Ask a follow-up, or press / to focus" : "Ask a question"
+                chat.paused
+                  ? "Approve or reject the draft to go on"
+                  : turns.length > 0
+                    ? "Ask a follow-up, or press / to focus"
+                    : "Ask a question"
               }
               className="h-11 min-w-0 flex-auto text-[15px] md:text-[15px]"
             />
@@ -189,10 +208,11 @@ export function ChatPage() {
             </Label>
             <Button
               type="submit"
+              disabled={chat.paused || chat.resuming}
               variant={chat.asking ? "outline" : "default"}
               className="h-11 px-6 text-[15px] font-semibold"
             >
-              {chat.asking ? "Stop" : "Ask"}
+              {chat.resuming ? "Working…" : chat.asking ? "Stop" : "Ask"}
             </Button>
           </div>
           {tooShort && (
