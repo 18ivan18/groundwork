@@ -268,6 +268,11 @@ class ChunkStore(Protocol):
         """The document, with its chunk count, if `access` may read it and this index holds it."""
         ...
 
+    async def sections(self, doc_id: str, *, access: Access) -> list[tuple[int, tuple[str, ...]]]:
+        """Each of the document's chunks in this index, in order: its number and heading path,
+        without its text. Empty if `access` may not read the document or there is none."""
+        ...
+
     async def document_indexes(self, doc_id: str) -> list[str]:
         """The names of every index holding chunks of the document."""
         ...

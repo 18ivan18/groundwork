@@ -24,7 +24,7 @@ from groundwork.llm.base import ToolSpec, ToolUseBlock
 from groundwork.observability.tracing import set_attributes, span
 from groundwork.qa.prompt import format_passage
 from groundwork.retrieval.hybrid import Retriever
-from groundwork.retrieval.store import ChunkStore
+from groundwork.retrieval.store import ChunkStore, matches
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,13 @@ DEFAULT_K = 4
 MAX_K = 8
 MAX_LISTED = 40
 MAX_HEADINGS = 80
+# Calls run in one step. Each search runs the re-ranker, so one reply could ask for minutes of work.
+MAX_CALLS = 6
+
+
+TOO_MANY_CALLS = (
+    f"Not run: only the first {MAX_CALLS} calls of a step are. Call it again if you still need it."
+)
 
 
 class ToolError(Exception):
@@ -151,7 +158,8 @@ def _plural(count: int, noun: str) -> str:
 
 class Toolbox:
     """The tools of one run, bound to its user. `filters` are the ones the user chose in the
-    chat: a search may narrow them and never widen them."""
+    chat: a search may narrow them and never widen them, and a document outside them is missing to
+    every other tool too."""
 
     def __init__(
         self,
@@ -183,9 +191,13 @@ class Toolbox:
         ]
 
     async def run(self, calls: Sequence[ToolUseBlock]) -> list[ToolResult]:
-        """Every call at once, their results in the calls' order. Passages are numbered after
-        all have returned, so the numbers don't depend on which search was faster."""
-        finished = await asyncio.gather(*(self._call(call) for call in calls))
+        """The first MAX_CALLS calls at once, their results in the calls' order; the others get an
+        error. Passages are numbered after all have returned, so the numbers don't depend on which
+        search was faster."""
+        finished: list[tuple[ToolOutput | ToolError, int]] = [
+            *await asyncio.gather(*(self._call(call) for call in calls[:MAX_CALLS])),
+            *((ToolError(TOO_MANY_CALLS), 0) for _ in calls[MAX_CALLS:]),
+        ]
         return [
             self._record(call, output, ms)
             for call, (output, ms) in zip(calls, finished, strict=True)
@@ -280,7 +292,7 @@ class Toolbox:
         if _is_id(document_id) and _is_id(ordinal):
             stored = await self._store.get([args.chunk_id], access=self._access)
             found = stored.get(args.chunk_id)
-        if found is None:
+        if found is None or not matches(found[1], self._filters):
             raise ToolError("There is no such passage.")
         chunk, document = found
         passage = ScoredPassage(
@@ -297,19 +309,15 @@ class Toolbox:
         found = None
         if _is_id(args.document_id):
             found = await self._store.document(args.document_id, access=self._access)
-        if found is None:
+        if found is None or not matches(found[0], self._filters):
             raise ToolError("There is no such document.")
         document, count = found
-        ids = [f"{document.doc_id}:{ordinal}" for ordinal in range(count)]
-        chunks = await self._store.get(ids, access=self._access)
         lines: list[str] = []
         previous: tuple[str, ...] | None = None
-        for chunk_id in ids:
-            if chunk_id not in chunks:
-                continue
-            section = chunks[chunk_id][0].section_path
+        for ordinal, section in await self._store.sections(document.doc_id, access=self._access):
             if section != previous:
-                lines.append(f"{chunk_id} {html.escape(' > '.join(section)) or '(no heading)'}")
+                heading = html.escape(" > ".join(section)) or "(no heading)"
+                lines.append(f"{document.doc_id}:{ordinal} {heading}")
                 previous = section
         shown = lines[:MAX_HEADINGS]
         if len(lines) > len(shown):
@@ -321,12 +329,11 @@ class Toolbox:
         )
 
     async def _list_documents(self, args: ListDocuments) -> ToolOutput:
-        chosen = self._filters.collections
         listed = [
             document
             for document, _ in await self._store.documents(access=self._access)
             if (not args.collection or document.collection_id == args.collection)
-            and (not chosen or document.collection_id in chosen)
+            and matches(document, self._filters)
         ]
         if not listed:
             raise ToolError("No documents found.")

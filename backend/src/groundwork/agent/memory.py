@@ -6,6 +6,7 @@ Nothing is lost with them: every passage keeps its number and its chunk_id in th
 which code keeps (agent/tools.py), so the model can read it again.
 """
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -71,9 +72,23 @@ class StepMemory:
             returned.append(TextBlock(note))
         return [Message("assistant", (*said, *calls)), Message("user", tuple(returned))]
 
-    @property
-    def tokens(self) -> int:
-        return estimate_tokens(self.text + "".join(r.content for r in self.results))
+    def tokens(self, *, summarised: bool = False) -> int:
+        return sum(
+            estimate_tokens(_text_of(block))
+            for message in self.messages(summarised=summarised, note=None)
+            for block in message.blocks
+        )
+
+
+def _text_of(block: ContentBlock) -> str:
+    match block:
+        case TextBlock(text):
+            return text
+        case ToolUseBlock():
+            # Its arguments are sent back whole: a ticket's body can be long.
+            return block.name + json.dumps(dict(block.input), ensure_ascii=False)
+        case _:
+            return block.content
 
 
 class Transcript:
@@ -98,10 +113,15 @@ class Transcript:
     def _shortened(self) -> int:
         """How many of the oldest steps to shorten: as few as make the rest fit, never the
         last."""
-        total = estimate_tokens(self._opening) + sum(step.tokens for step in self._steps)
+        total = estimate_tokens(self._opening) + sum(step.tokens() for step in self._steps)
+        if total <= self._max_tokens:
+            return 0
+        # Shortening anything adds the note that says what was found.
+        total += estimate_tokens(self._working_state())
         count = 0
         while total > self._max_tokens and count < len(self._steps) - 1:
-            total -= self._steps[count].tokens
+            step = self._steps[count]
+            total -= step.tokens() - step.tokens(summarised=True)
             count += 1
         return count
 
