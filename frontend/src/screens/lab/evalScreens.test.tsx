@@ -126,8 +126,11 @@ describe("Labelling screen", () => {
     expect(save().disabled).toBe(true);
 
     fireEvent.keyDown(document.body, { key: "2" });
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Partly" }).checked).toBe(true);
-    fireEvent.click(save());
+    const chosen = screen.getByRole<HTMLInputElement>("radio", { name: "Partly" });
+    expect(chosen.checked).toBe(true);
+    // Enter in a focused radio submits its form; jsdom doesn't, so the test submits it.
+    expect(document.activeElement).toBe(chosen);
+    if (chosen.form) fireEvent.submit(chosen.form);
 
     expect(await screen.findByText("“Second claim.”")).toBeTruthy();
     expect(saved).toEqual([

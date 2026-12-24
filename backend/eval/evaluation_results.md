@@ -17,19 +17,15 @@ Run `2026-12-03-answer-4`: model `openai/gpt-oss-120b`, prompt `answer-4`, index
 
 ## Failures
 
-The suggestion is computed from the evidence patterns and the judge; it can't tell a retrieval miss from a re-ranking miss, bad chunking or a gap in the corpus. The label is a person's.
+The suggestion is computed from the evidence patterns, and from the judge once it is calibrated; it can't tell a retrieval miss from a re-ranking miss, bad chunking or a gap in the corpus. The label is a person's.
 
 | Question | Type | Outcome | Suggested start | Label, by hand |
 |---|---|---|---|---|
 | a01: How many people worked at Apple at the end of fiscal 2000? | single | refused (model) | retrieval miss | *not labelled* |
-| a05: What is the technical foundation of Apple's next operating system? | single | answered | unfaithful claim | *not labelled* |
 | a07: What was Apple's effective tax rate for 2000? | single | answered | bad citation | *not labelled* |
 | m04: Does Microsoft return cash to shareholders through dividends? | single | wrong answer | generation error | *not labelled* |
 | n04: What did NVIDIA buy from its former graphics rival? | single | refused (model) | retrieval miss | *not labelled* |
 | n06: What interest rate do NVIDIA's convertible notes pay? | single | answered | bad citation | *not labelled* |
-| a21: How many full-time equivalent employees did Apple have at the end of fiscal 2026? | single | answered | unfaithful claim | *not labelled* |
-| a24: What was Apple's effective tax rate in 2026? | single | answered | unfaithful claim | *not labelled* |
-| a26: Where are Apple's manufacturing partners located? | single | answered | unfaithful claim | *not labelled* |
 | m21: How many people did Microsoft employ at the end of fiscal 2026? | single | refused (model) | retrieval miss | *not labelled* |
 | m25: What was Microsoft's net income in fiscal 2026? | single | refused (model) | retrieval miss | *not labelled* |
 | m28: What cash dividends per share did Microsoft declare in fiscal 2026? | single | answered | bad citation | *not labelled* |

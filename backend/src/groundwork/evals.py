@@ -9,7 +9,7 @@ reads. A missing directory is an evaluation that was never run: nothing to show.
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -62,6 +62,21 @@ class JudgedClaim:
     # The cited passages the judge says support the claim.
     supporting: tuple[int, ...]
 
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """What a person's label is stored under."""
+        return self.run, self.question_id, self.claim
+
+
+def _to_label(claims: Iterable[JudgedClaim]) -> list[JudgedClaim]:
+    """What a person can label: claims that cite something (the others need no judge), and each
+    once, even where an answer states it twice."""
+    first: dict[tuple[str, str, str], JudgedClaim] = {}
+    for claim in claims:
+        if claim.citations:
+            first.setdefault(claim.key, claim)
+    return list(first.values())
+
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
@@ -100,17 +115,24 @@ def _order(claim: JudgedClaim) -> str:
 
 
 def calibration_sample(
-    claims: Iterable[JudgedClaim], size: int = CALIBRATION_CLAIMS
+    claims: Iterable[JudgedClaim],
+    size: int = CALIBRATION_CLAIMS,
+    labelled: Collection[tuple[str, str, str]] = (),
 ) -> list[JudgedClaim]:
-    """The claims a person labels, the same ones every time.
+    """The claims a person labels, the same ones every time for the same judge runs. A new run may
+    change the ones still to label, but the `labelled` ones stay, so no work leaves the queue.
 
     Up to half are ones the judge did not call supported: they are rare, and a sample without
     them would say nothing about whether the judge catches a bad claim. The order does not tell
-    which are which, so it can't bias the label. Claims with no citation need no judge."""
-    ordered = sorted((c for c in claims if c.citations), key=_order)
-    doubtful = [c for c in ordered if c.label != "supported"][: size // 2]
-    supported = [c for c in ordered if c.label == "supported"][: size - len(doubtful)]
-    return sorted([*doubtful, *supported], key=_order)
+    which are which, so it can't bias the label."""
+    ordered = sorted(_to_label(claims), key=_order)
+    kept = [c for c in ordered if c.key in labelled]
+    rest = [c for c in ordered if c.key not in labelled]
+    room = max(0, size - len(kept))
+    wanted = max(0, size // 2 - sum(c.label != "supported" for c in kept))
+    doubtful = [c for c in rest if c.label != "supported"][: min(room, wanted)]
+    supported = [c for c in rest if c.label == "supported"][: room - len(doubtful)]
+    return sorted([*kept, *doubtful, *supported], key=_order)
 
 
 @dataclass(frozen=True)
@@ -194,8 +216,8 @@ class Agreement:
 def agreement(claims: Iterable[JudgedClaim], labels: Sequence[Label]) -> Agreement:
     by_key = {label.key: label.label for label in labels if label.kind == "claim"}
     confusion: dict[tuple[str, str], int] = {}
-    for claim in claims:
-        person = by_key.get((claim.run, claim.question_id, claim.claim))
+    for claim in _to_label(claims):
+        person = by_key.get(claim.key)
         if person is not None:
             pair = (person, claim.label)
             confusion[pair] = confusion.get(pair, 0) + 1
