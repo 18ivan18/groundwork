@@ -247,9 +247,11 @@ def approved_result(approval: Approval, asked: dict[str, str]) -> dict[str, Any]
 
 def outcome_text(approvals: Sequence[Approval]) -> str:
     """The answer's words when no model writes them: the run was rejected, or it could not finish
-    after an approval."""
+    after an approval. One that still waits is left out: nothing came of it yet."""
     lines = []
     for approval in approvals:
+        if approval.status == "pending":
+            continue
         if approval.status == "rejected":
             what = "ticket was created" if approval.kind == "ticket" else "memory was saved"
             lines.append(f"The draft was rejected, so no {what}.")

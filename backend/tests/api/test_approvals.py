@@ -21,6 +21,7 @@ from groundwork.db.pool import Pool
 from groundwork.llm.base import LLMError
 from groundwork.llm.fake import FakeLLM, as_task, tool_call
 from groundwork.llm.routing import LLMRouter
+from groundwork.qa.conversations import ConversationStore
 
 pytestmark = pytest.mark.db
 
@@ -321,6 +322,32 @@ async def test_an_api_stop_while_a_run_resumes_leaves_an_answer_and_nothing_save
     await rows(pool, "UPDATE approvals SET decided_at = now() - interval '2 hours' RETURNING id")
     async with worker():
         assert await rows(pool, saved) == []
+
+
+async def test_a_draft_that_still_waits_is_never_reported_as_created(
+    worker: Worker, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run asks for a second ticket, and storing its answer then fails once."""
+    finish = ConversationStore.finish_message
+    failures = [RuntimeError("The database went away.")]
+
+    async def fails_once(*args: Any, **kwargs: Any) -> None:
+        if failures:
+            raise failures.pop()
+        await finish(*args, **kwargs)
+
+    async with worker() as api:
+        conversation, first = await api.pause()
+        api.llm.replies.append(tool_call("create_ticket", "b", **{**TICKET, "title": "Second"}))
+        monkeypatch.setattr(ConversationStore, "finish_message", fails_once)
+
+        await api.approve(first)
+
+        assert not failures
+        [_, answer] = await api.get(f"/conversations/{conversation}/messages")
+        assert [a["status"] for a in answer["approvals"]] == ["approved", "pending"]
+        assert answer["content"] == f"Ticket #1 was created: {TICKET['title']}"
+    assert await rows(pool, "SELECT title FROM tickets") == [(TICKET["title"],)]
 
 
 async def test_the_database_refuses_a_ticket_without_an_approval(pool: Pool) -> None:
