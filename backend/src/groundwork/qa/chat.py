@@ -7,10 +7,13 @@ steps, in order: `Rewritten` (follow-ups only), then one of
 - `Retrieval` and any `Token`s, from `QAService.stream`;
 - `Routed` and the agent's events (agent/loop.py), when the router or the user chose the agent;
 
-and last `Replied`. A failure raises instead of `Replied`.
+and last `Replied`, or `Paused` when the agent waits for the user's approval. A failure raises
+instead.
 
 The turn is stored only once its answer is final (D32): an error, or a caller that stops
-reading, stores neither the question nor a half answer.
+reading, stores neither the question nor a half answer. A paused run is the exception (D36): its
+question is stored with an empty answer and the approval it waits for, so that the conversation
+still shows them after a reload or a restart. `resume` and `reject` fill the answer in.
 """
 
 import asyncio
@@ -22,7 +25,20 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from groundwork.agent.loop import AgentEvent, AgentFinished, StepStarted, ToolCalled, ToolReturned
+from groundwork.agent.approvals import (
+    Approval,
+    ApprovalStore,
+    approved_result,
+    outcome_text,
+)
+from groundwork.agent.loop import (
+    AgentEvent,
+    AgentFinished,
+    AgentPaused,
+    StepStarted,
+    ToolCalled,
+    ToolReturned,
+)
 from groundwork.agent.service import AgentService
 from groundwork.domain.models import SearchFilters
 from groundwork.domain.users import User
@@ -138,6 +154,24 @@ class Replied:
 
 
 @dataclass(frozen=True)
+class Paused:
+    """The agent waits for a decision on `approval`. Its question is stored, and its answer will
+    be `message_id`."""
+
+    message_id: int
+    approval: Approval
+    rewrite: str | None
+    steps: list[JSON]
+
+
+@dataclass(frozen=True)
+class Approved:
+    """What was approved now exists, and its run resumes."""
+
+    approval: Approval
+
+
+@dataclass(frozen=True)
 class Routed:
     """The agent takes the question, and why."""
 
@@ -153,6 +187,8 @@ ChatStep = (
     | StepStarted
     | ToolCalled
     | ToolReturned
+    | Paused
+    | Approved
     | Replied
 )
 
@@ -180,6 +216,7 @@ class ChatService:
         render: Callable[[Answer], Reply],
         cache: AnswerCache | None = None,
         agent: AgentService | None = None,
+        approvals: ApprovalStore | None = None,
     ) -> None:
         self._qa = qa
         self._rewriter = rewriter
@@ -188,6 +225,7 @@ class ChatService:
         self._render = render
         self._cache = cache
         self._agent = agent
+        self._approvals = approvals
 
     async def ask(
         self,
@@ -247,22 +285,17 @@ class ChatService:
                         answer = event.answer
                     case AgentFinished():
                         answer, steps = event.answer, event.steps
+                    case AgentPaused():
+                        yield await asyncio.shield(
+                            self._pause(user, conversation, question, rewritten, event, trace_id)
+                        )
+                        return
                     case _:
                         yield event
         assert answer is not None
 
         reply = self._render(answer)
-        timings = Timings(answer.retrieval_ms, answer.generation_ms, answer.first_token_ms)
-        usage = TurnUsage(
-            reply.model,
-            answer.prompt_version,
-            cached=False,
-            timings=timings,
-            steps=steps,
-            input_tokens=answer.input_tokens,
-            output_tokens=answer.output_tokens,
-            cost_usd=answer.cost_usd,
-        )
+        timings, usage = _costs(answer, steps)
         message_id = await self._store(conversation, question, rewritten, reply, usage, trace_id)
         if key is not None and steps is None and self._cacheable(answer):
             assert self._cache is not None
@@ -309,10 +342,123 @@ class ChatService:
                     routing.cancel()
         assert agent is not None
         yield Routed(reason)
-        run = agent.run(question, turns, filters, access=user.access, started=started)
+        run = agent.run(
+            question,
+            turns,
+            filters,
+            access=user.access,
+            # Without a place to store approvals a run must not pause.
+            user=user if self._approvals is not None else None,
+            started=started,
+        )
         async with aclosing(run) as events:
             async for event in events:
                 yield event
+
+    async def _pause(
+        self,
+        user: User,
+        conversation: Conversation,
+        question: str,
+        rewritten: str | None,
+        paused: AgentPaused,
+        trace_id: str | None,
+    ) -> Paused:
+        """Store the question, its answer still empty, and what the run asks approval for."""
+        assert self._approvals is not None
+        reply = self._render(paused.answer)
+        _, usage = _costs(paused.answer, paused.steps)
+        message_id = await self._store_turn(
+            conversation, question, rewritten, reply, usage, trace_id
+        )
+        approval = await self._approvals.create(
+            paused.thread_id,
+            paused.request.kind,
+            paused.request.draft,
+            user_id=user.user_id,
+            conversation_id=conversation.id,
+            message_id=message_id,
+        )
+        return Paused(message_id, approval, rewritten, paused.steps)
+
+    async def resume(
+        self, user: User, approved: Approval, asked: dict[str, str]
+    ) -> AsyncGenerator[ChatStep]:
+        """Continue `user`'s run after `approved`, whose draft was `asked` when it paused. What
+        was approved exists already, so this never fails: when the run can't finish, the answer
+        says in our own words what was created."""
+        assert self._agent is not None and self._approvals is not None
+        assert approved.message_id is not None and approved.conversation_id is not None
+        yield Approved(approved)
+        message_id = approved.message_id
+        messages = await self._conversations.messages(user.user_id, approved.conversation_id)
+        questions = [m for m in messages or [] if m.role == "user" and m.id < message_id]
+        question = (questions[-1].rewrite or questions[-1].content) if questions else ""
+        steps: list[JSON] | None = None
+        try:
+            run = self._agent.resume(
+                approved.thread_id, question, approved_result(approved, asked), user=user
+            )
+            async with aclosing(run) as events:
+                async for event in events:
+                    match event:
+                        case AgentFinished(answer, steps):
+                            reply = self._render(answer)
+                            timings, usage = _costs(answer, steps)
+                            await self._finish(message_id, reply, usage.to_json())
+                            yield Replied(
+                                message_id, reply, timings, cached=False, rewrite=None, steps=steps
+                            )
+                        case AgentPaused(thread_id, request, answer, steps):
+                            _, usage = _costs(answer, steps)
+                            # Before the answer is emptied: a stop between the two leaves one
+                            # that waits, never a blank one.
+                            approval = await self._approvals.create(
+                                thread_id,
+                                request.kind,
+                                request.draft,
+                                user_id=user.user_id,
+                                conversation_id=approved.conversation_id,
+                                message_id=message_id,
+                            )
+                            await self._finish(message_id, self._render(answer), usage.to_json())
+                            yield Paused(message_id, approval, None, steps)
+                        case _:
+                            yield event
+        except Exception:
+            logger.exception("A run could not finish after its approval")
+            yield await self._finish_in_words(approved)
+
+    async def reject(self, rejected: Approval) -> None:
+        """End the run of a rejected request."""
+        if self._agent is not None:
+            await self._agent.forget(rejected.thread_id)
+        if rejected.message_id is not None:
+            await self._finish_in_words(rejected)
+
+    async def _finish_in_words(self, decided: Approval) -> Replied:
+        """The answer when no model writes one: what the run's approvals came to."""
+        assert self._approvals is not None
+        assert decided.message_id is not None and decided.conversation_id is not None
+        stored = await self._conversations.message(decided.message_id)
+        usage = (stored.usage if stored else None) or {}
+        every = await self._approvals.in_conversation(decided.conversation_id)
+        text = outcome_text([a for a in every if a.thread_id == decided.thread_id])
+        reply = Reply(text, False, None, [], [], None, usage.get("prompt_version") or "")
+        await self._finish(decided.message_id, reply, usage)
+        return Replied(
+            decided.message_id,
+            reply,
+            Timings(),
+            cached=False,
+            rewrite=None,
+            steps=usage.get("steps"),
+        )
+
+    async def _finish(self, message_id: int, reply: Reply, usage: JSON) -> None:
+        await self._conversations.finish_message(
+            message_id, reply.answer, sources=reply.sources, refusal=reply.refusal, usage=usage
+        )
 
     def _cacheable(self, answer: Answer) -> bool:
         """Gate and model refusals are cached. A reply discarded for citing nothing is a failure
@@ -390,3 +536,17 @@ class ChatService:
         if conversation.title is None:
             await self._conversations.set_title_if_empty(conversation.id, title_from(question))
         return stored.id
+
+
+def _costs(answer: Answer, steps: list[JSON] | None) -> tuple[Timings, TurnUsage]:
+    timings = Timings(answer.retrieval_ms, answer.generation_ms, answer.first_token_ms)
+    return timings, TurnUsage(
+        answer.model or None,
+        answer.prompt_version,
+        cached=False,
+        timings=timings,
+        steps=steps,
+        input_tokens=answer.input_tokens,
+        output_tokens=answer.output_tokens,
+        cost_usd=answer.cost_usd,
+    )

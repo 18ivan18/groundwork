@@ -8,9 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from groundwork.agent.approvals import ApprovalStore
+from groundwork.agent.graph import Checkpointer, GraphAgent, Supervisor, Worker
 from groundwork.agent.loop import Agent, AgentLimits
 from groundwork.agent.router import AgentRouter
 from groundwork.agent.service import AgentService
+from groundwork.agent.user_memories import UserMemoryStore
 from groundwork.config import Settings
 from groundwork.db.pool import Pool, open_pool
 from groundwork.domain.users import User
@@ -79,6 +82,10 @@ class Container:
     answer_cache: AnswerCache | None = None
     # Postgres only: the lab's index registry. None in tests without a database.
     pool: Pool | None = None
+    # Postgres only: without them the agent can't pause, create tickets or remember.
+    approvals: ApprovalStore | None = None
+    memories: UserMemoryStore | None = None
+    checkpointer: Checkpointer | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,8 @@ class Services:
     qa: QAService
     uploads: UploadService
     rewriter: QueryRewriter
+    # The search on its own, for the MCP server.
+    retriever: Retriever
     # None when the agent or route task has no model with a key: every question is plain RAG.
     agent: AgentService | None = None
 
@@ -111,8 +120,50 @@ def build_rewriter(settings: Settings, router: LLMRouter) -> QueryRewriter:
     )
 
 
+# What each of the supervisor's workers may call. Only the writer can ask for an approval.
+RESEARCHER_TOOLS = frozenset(
+    {"search_docs", "get_passage", "get_document_outline", "list_documents", "calculate"}
+)
+WRITER_TOOLS = frozenset({"create_ticket", "remember", "calculate"})
+
+
+def build_engine(
+    settings: Settings,
+    router: LLMRouter,
+    limits: AgentLimits,
+    checkpointer: Checkpointer | None = None,
+) -> Agent | GraphAgent:
+    """The engine AGENT_ENGINE names. All use the agent task's model and the same limits."""
+    llm = router.for_task("agent")
+
+    def prompt(name: str) -> Prompt:
+        return load_prompt(name, directory=settings.prompts_dir)
+
+    match settings.agent_engine:
+        case "loop":
+            return Agent(llm, prompt("agent"), limits)
+        case "graph":
+            workers = {"agent": Worker(prompt("agent"))}
+            return GraphAgent(llm, workers, limits, checkpointer=checkpointer)
+        case "supervisor":
+            workers = {
+                "researcher": Worker(prompt("researcher"), RESEARCHER_TOOLS),
+                "writer": Worker(prompt("writer"), WRITER_TOOLS),
+            }
+            supervisor = Supervisor(llm, prompt("supervisor"))
+            return GraphAgent(
+                llm, workers, limits, supervisor=supervisor, checkpointer=checkpointer
+            )
+
+
 def build_agent(
-    settings: Settings, router: LLMRouter, retriever: Retriever, store: ChunkStore
+    settings: Settings,
+    router: LLMRouter,
+    retriever: Retriever,
+    store: ChunkStore,
+    *,
+    checkpointer: Checkpointer | None = None,
+    memories: UserMemoryStore | None = None,
 ) -> AgentService | None:
     """The agent over one index, or None when one of its two tasks has no model with a key."""
     if not {"agent", "route"} <= router.tasks.keys():
@@ -123,13 +174,13 @@ def build_agent(
         timeout_seconds=settings.agent_timeout_seconds,
         context_tokens=settings.agent_context_tokens,
     )
-    agent_prompt = load_prompt("agent", directory=settings.prompts_dir)
     route_prompt = load_prompt("route", directory=settings.prompts_dir)
     return AgentService(
-        Agent(router.for_task("agent"), agent_prompt, limits),
+        build_engine(settings, router, limits, checkpointer),
         AgentRouter(router.for_task("route"), route_prompt),
         retriever,
         store,
+        memories,
     )
 
 
@@ -262,6 +313,8 @@ class ServiceFactory:
     reranker: Reranker | None
     jobs: JobQueue
     rewriter: QueryRewriter
+    checkpointer: Checkpointer | None = None
+    memories: UserMemoryStore | None = None
 
     def services(self, store: ChunkStore) -> Services:
         settings = self.settings
@@ -287,7 +340,15 @@ class ServiceFactory:
                 max_bytes=settings.max_upload_mb * 1024 * 1024,
             ),
             rewriter=self.rewriter,
-            agent=build_agent(settings, self.router, retriever, store),
+            retriever=retriever,
+            agent=build_agent(
+                settings,
+                self.router,
+                retriever,
+                store,
+                checkpointer=self.checkpointer,
+                memories=self.memories,
+            ),
         )
 
 
@@ -297,9 +358,12 @@ def service_factory(
     *,
     router: LLMRouter | None = None,
     jobs: JobQueue | None = None,
+    checkpointer: Checkpointer | None = None,
+    memories: UserMemoryStore | None = None,
 ) -> ServiceFactory:
     """`router` when the caller built it already; `jobs` is where uploads are queued, and
-    scripts that only ask questions leave it out."""
+    scripts that only ask questions leave it out. Without a `checkpointer` the agent can't
+    pause."""
     # The LLM and the prompt come first: a bad setting should fail before the embedder loads.
     router = router or build_router(settings)
     prompt = load_prompt("answer", directory=settings.prompts_dir)
@@ -312,6 +376,8 @@ def service_factory(
         build_reranker(settings),
         jobs if jobs is not None else MemoryJobQueue(),
         build_rewriter(settings, router),
+        checkpointer,
+        memories,
     )
 
 

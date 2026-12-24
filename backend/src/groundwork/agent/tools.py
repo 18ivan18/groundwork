@@ -2,6 +2,10 @@
 arguments, and each reads only what the requesting user may read: every call below goes through a
 store or retriever method that takes the user's `Access`.
 
+Creating a ticket and remembering something need a person's approval. With `approvals`, those two
+tools only return a `Request`, and the engine pauses the run on it. Without, a ticket stays a draft
+and nothing can be remembered. No code here writes either.
+
 A tool never raises. Bad arguments, nothing found and unexpected failures go back to the model as
 results it can act on. A document the user may not read gives the same result as a missing one.
 """
@@ -10,7 +14,7 @@ import asyncio
 import html
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
@@ -18,7 +22,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from groundwork.agent.calculator import CalculationError, calculate
-from groundwork.agent.evidence import Evidence
+from groundwork.agent.evidence import Evidence, PassageRef, unranked
 from groundwork.domain.models import Access, ScoredPassage, SearchFilters
 from groundwork.llm.base import ToolSpec, ToolUseBlock
 from groundwork.observability.tracing import set_attributes, span
@@ -98,12 +102,37 @@ class Calculate(_Input):
 
 
 class CreateTicket(_Input):
-    """Draft a ticket, only when the user asks for one. Nothing is created: the user sees the
-    draft."""
+    """Draft a ticket, only when the user asks for one. The user reviews the draft, and nothing is
+    created without their approval."""
 
     title: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=3, max_length=4000)
     priority: Literal["low", "normal", "high"] = "normal"
+
+
+class Remember(_Input):
+    """Remember one fact or preference for the user's later conversations, only when the user asks
+    you to remember it. The user reviews it, and nothing is saved without their approval."""
+
+    content: str = Field(
+        min_length=3, max_length=500, description="One self-contained sentence, as the user meant."
+    )
+
+
+RequestKind = Literal["ticket", "memory"]
+# What a person may edit before approving is checked by the model that checks the tool's call.
+REQUEST_MODELS: dict[RequestKind, type[CreateTicket] | type[Remember]] = {
+    "ticket": CreateTicket,
+    "memory": Remember,
+}
+
+
+@dataclass(frozen=True)
+class Request:
+    """What a tool wants to do and may not without a person's approval."""
+
+    kind: RequestKind
+    draft: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -115,11 +144,13 @@ class ToolOutput:
     # For people: one line for the chat's step list.
     summary: str = ""
     draft: dict[str, str] | None = None
+    request: Request | None = None
 
 
 @dataclass(frozen=True)
 class ToolResult:
-    """One call's result: `content` for the model, the rest for the chat and the trace."""
+    """One call's result: `content` for the model, the rest for the chat and the trace.
+    `numbers` are the passages in `content`. With a `request` there is no result yet."""
 
     call: ToolUseBlock
     content: str
@@ -127,6 +158,8 @@ class ToolResult:
     summary: str
     duration_ms: int
     draft: dict[str, str] | None = None
+    request: Request | None = None
+    numbers: tuple[int, ...] = ()
 
 
 @dataclass
@@ -140,12 +173,13 @@ class RunState:
 
     @property
     def uncited_allowed(self) -> bool:
-        """A reply about a draft, or a list of documents, has no passage to cite. Once a tool
-        has returned passages, only a draft excuses a reply that cites none of them."""
+        """A reply about a draft (or what became of one), or a list of documents, has no passage
+        to cite. Once a tool has returned passages, only a draft excuses a reply that cites none
+        of them."""
         return bool(self.drafts) or (self.listed and not self.evidence.passages)
 
 
-def _problems(error: ValidationError) -> str:
+def problems(error: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}"
         for e in error.errors(include_input=False, include_url=False)
@@ -168,11 +202,13 @@ class Toolbox:
         *,
         access: Access,
         filters: SearchFilters | None = None,
+        approvals: bool = False,
     ) -> None:
         self._retriever = retriever
         self._store = store
         self._access = access
-        self._filters = filters or SearchFilters()
+        self._approvals = approvals
+        self.filters = filters or SearchFilters()
         self.state = RunState()
         self._tools: dict[str, tuple[type[_Input], Callable[[Any], Awaitable[ToolOutput]]]] = {
             "search_docs": (SearchDocs, self._search_docs),
@@ -182,20 +218,31 @@ class Toolbox:
             "calculate": (Calculate, self._calculate),
             "create_ticket": (CreateTicket, self._create_ticket),
         }
+        if approvals:
+            self._tools["remember"] = (Remember, self._remember)
 
-    @property
-    def specs(self) -> list[ToolSpec]:
+    async def restore(self, state: RunState, refs: Sequence[PassageRef]) -> None:
+        """Continue a paused run: `state` as it was, its passages read again from the store."""
+        state.evidence = await Evidence.restore(refs, self._store, access=self._access)
+        self.state = state
+
+    def specs(self, only: Collection[str] | None = None) -> list[ToolSpec]:
+        """What the model is told of the tools; of those in `only`, when given."""
         return [
             ToolSpec(name, " ".join((model.__doc__ or "").split()), _schema(model))
             for name, (model, _) in self._tools.items()
+            if only is None or name in only
         ]
 
-    async def run(self, calls: Sequence[ToolUseBlock]) -> list[ToolResult]:
+    async def run(
+        self, calls: Sequence[ToolUseBlock], only: Collection[str] | None = None
+    ) -> list[ToolResult]:
         """The first MAX_CALLS calls at once, their results in the calls' order; the others get an
         error. Passages are numbered after all have returned, so the numbers don't depend on which
-        search was faster."""
+        search was faster. A tool outside `only` does not exist for this caller."""
+        names = [name for name in self._tools if only is None or name in only]
         finished: list[tuple[ToolOutput | ToolError, int]] = [
-            *await asyncio.gather(*(self._call(call) for call in calls[:MAX_CALLS])),
+            *await asyncio.gather(*(self._call(call, names) for call in calls[:MAX_CALLS])),
             *((ToolError(TOO_MANY_CALLS), 0) for _ in calls[MAX_CALLS:]),
         ]
         return [
@@ -203,12 +250,14 @@ class Toolbox:
             for call, (output, ms) in zip(calls, finished, strict=True)
         ]
 
-    async def _call(self, call: ToolUseBlock) -> tuple[ToolOutput | ToolError, int]:
+    async def _call(
+        self, call: ToolUseBlock, names: Sequence[str]
+    ) -> tuple[ToolOutput | ToolError, int]:
         started = time.perf_counter()
         output: ToolOutput | ToolError
         with span("agent.tool", tool=call.name) as current:
             try:
-                output = await self._dispatch(call)
+                output = await self._dispatch(call, names)
             except ToolError as error:
                 output = error
             except Exception:
@@ -217,24 +266,20 @@ class Toolbox:
             set_attributes(current, ok=isinstance(output, ToolOutput))
         return output, round((time.perf_counter() - started) * 1000)
 
-    async def _dispatch(self, call: ToolUseBlock) -> ToolOutput:
-        if call.name not in self._tools:
-            raise ToolError(f"There is no such tool. The tools are {', '.join(self._tools)}.")
+    async def _dispatch(self, call: ToolUseBlock, names: Sequence[str]) -> ToolOutput:
+        if call.name not in names:
+            raise ToolError(f"There is no such tool. The tools are {', '.join(names)}.")
         model, handler = self._tools[call.name]
         try:
             arguments = model.model_validate(dict(call.input))
         except ValidationError as error:
-            raise ToolError(f"Bad arguments: {_problems(error)}.") from error
+            raise ToolError(f"Bad arguments: {problems(error)}.") from error
         return await handler(arguments)
 
     def _record(self, call: ToolUseBlock, output: ToolOutput | ToolError, ms: int) -> ToolResult:
         if isinstance(output, ToolError):
             return ToolResult(call, str(output), ok=False, summary=str(output), duration_ms=ms)
         numbers = [self.state.evidence.add(passage) for passage in output.passages]
-        blocks = [
-            format_passage(number, passage, ids=True)
-            for number, passage in zip(numbers, output.passages, strict=True)
-        ]
         summary = output.summary
         if numbers:
             summary = f"{summary}: evidence {', '.join(f'[{n}]' for n in numbers)}"
@@ -244,15 +289,21 @@ class Toolbox:
             self.state.listed = True
         if output.draft is not None:
             self.state.drafts.append(output.draft)
-        content = "\n\n".join([*([output.text] if output.text else []), *blocks])
         return ToolResult(
-            call, content, ok=True, summary=summary, duration_ms=ms, draft=output.draft
+            call,
+            result_content(output.text, numbers, self.state.evidence),
+            ok=True,
+            summary=summary,
+            duration_ms=ms,
+            draft=output.draft,
+            request=output.request,
+            numbers=tuple(numbers),
         )
 
     # The tools
 
     def _narrowed(self, args: SearchDocs) -> SearchFilters:
-        chosen = self._filters
+        chosen = self.filters
         collections = chosen.collections
         if args.collections:
             wanted = tuple(args.collections)
@@ -289,27 +340,18 @@ class Toolbox:
         found = None
         document_id, _, ordinal = args.chunk_id.partition(":")
         # The store parses the id, and Postgres refuses numbers past its types' range.
-        if _is_id(document_id) and _is_id(ordinal):
+        if is_id(document_id) and is_id(ordinal):
             stored = await self._store.get([args.chunk_id], access=self._access)
             found = stored.get(args.chunk_id)
-        if found is None or not matches(found[1], self._filters):
+        if found is None or not matches(found[1], self.filters):
             raise ToolError("There is no such passage.")
-        chunk, document = found
-        passage = ScoredPassage(
-            chunk=chunk,
-            document=document,
-            dense_rank=None,
-            sparse_rank=None,
-            rrf_score=0.0,
-            dense_similarity=None,
-        )
-        return ToolOutput(passages=(passage,), summary="1 passage")
+        return ToolOutput(passages=(unranked(*found),), summary="1 passage")
 
     async def _get_document_outline(self, args: GetDocumentOutline) -> ToolOutput:
         found = None
-        if _is_id(args.document_id):
+        if is_id(args.document_id):
             found = await self._store.document(args.document_id, access=self._access)
-        if found is None or not matches(found[0], self._filters):
+        if found is None or not matches(found[0], self.filters):
             raise ToolError("There is no such document.")
         document, count = found
         lines: list[str] = []
@@ -333,7 +375,7 @@ class Toolbox:
             document
             for document, _ in await self._store.documents(access=self._access)
             if (not args.collection or document.collection_id == args.collection)
-            and matches(document, self._filters)
+            and matches(document, self.filters)
         ]
         if not listed:
             raise ToolError("No documents found.")
@@ -354,15 +396,33 @@ class Toolbox:
         return ToolOutput(line, summary=line)
 
     async def _create_ticket(self, args: CreateTicket) -> ToolOutput:
-        """Only a draft (M8): creating it needs a person's approval, which comes with M9."""
+        draft = args.model_dump()
+        if self._approvals:
+            return ToolOutput(summary=f"Draft: {args.title}", request=Request("ticket", draft))
         return ToolOutput(
             "Drafted. Nothing has been created: tell the user it is a draft for them to review.",
             summary=f"Draft: {args.title}",
-            draft=args.model_dump(),
+            draft=draft,
         )
 
+    async def _remember(self, args: Remember) -> ToolOutput:
+        return ToolOutput(summary="To remember", request=Request("memory", args.model_dump()))
 
-def _is_id(value: str) -> bool:
+
+def result_content(text: str, numbers: Sequence[int], evidence: Evidence) -> str:
+    """A result as the model reads it: the tool's own text, then its passages in full."""
+    parts = [text] if text else []
+    for number in numbers:
+        passage = evidence.get(number)
+        parts.append(
+            f"[{number}] (no longer available)"
+            if passage is None
+            else format_passage(number, passage, ids=True)
+        )
+    return "\n\n".join(parts)
+
+
+def is_id(value: str) -> bool:
     return value.isascii() and value.isdigit() and len(value) <= 9
 
 

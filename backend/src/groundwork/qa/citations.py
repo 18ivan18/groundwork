@@ -1,6 +1,7 @@
 """Server-side citation checking. The model's citations are never trusted as written."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 
 # One bracket group, with the spaces before it so that a removed citation leaves no gap. gpt-oss
@@ -18,8 +19,11 @@ class ValidatedAnswer:
     dropped_ids: tuple[int, ...]
 
 
-def validate(answer_text: str, num_passages: int) -> ValidatedAnswer:
-    """Drop citations of passages that do not exist and renumber the rest by first appearance.
+def validate(
+    answer_text: str, num_passages: int, unreadable: Collection[int] = ()
+) -> ValidatedAnswer:
+    """Drop citations of passages that do not exist, or that are `unreadable`, and renumber the
+    rest by first appearance.
 
     `[1, 2]` becomes `[1][2]`, so clients only have to parse one form.
     """
@@ -30,7 +34,7 @@ def validate(answer_text: str, num_passages: int) -> ValidatedAnswer:
         valid = []
         for raw_id in match[2].split(","):
             passage_id = int(raw_id)
-            if not 1 <= passage_id <= num_passages:
+            if not 1 <= passage_id <= num_passages or passage_id in unreadable:
                 dropped[passage_id] = None
                 continue
             new_id = new_ids.setdefault(passage_id, len(new_ids) + 1)

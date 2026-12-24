@@ -431,12 +431,63 @@ class ConversationResponse(BaseModel):
     id: UUID = Field(description="The conversation's ID, for its messages and questions.")
     title: str | None = Field(description="The name to show; null until it has one.")
     created_at: datetime = Field(description="When it was started.")
+    awaiting_approval: bool = Field(
+        default=False, description="The agent waits here for the user's decision."
+    )
 
 
 class TicketDraft(BaseModel):
     title: str = Field(description="The ticket's title.")
     body: str = Field(description="The ticket's text.")
     priority: Literal["low", "normal", "high"] = Field(description="Its priority.")
+
+
+class ApprovalResponse(BaseModel):
+    """What a paused run asks to do, or what became of it."""
+
+    id: int = Field(description="Names this request when deciding: a run may ask more than once.")
+    thread_id: str = Field(description="The run, for its `approve` and `reject` routes.")
+    kind: Literal["ticket", "memory"] = Field(description="What approving it creates.")
+    status: Literal["pending", "approved", "rejected"] = Field(
+        description="Nothing exists while `pending` or `rejected`."
+    )
+    ticket: TicketDraft | None = Field(description="The draft, for a ticket.")
+    memory: str | None = Field(description="What would be remembered, for a memory.")
+    ticket_id: int | None = Field(description="The ticket's number, once created.")
+    drafted_for: str = Field(description="The user whose run it is.")
+    conversation_id: UUID | None = Field(
+        description="Where it was drafted; null for anyone but that user."
+    )
+    decided_by: str | None = Field(description="Who approved or rejected it.")
+    reason: str | None = Field(description="Why it was rejected, if they said.")
+    created_at: datetime = Field(description="When it was drafted.")
+    decided_at: datetime | None = Field(description="When it was decided.")
+
+
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approval_id: int = Field(description="The `id` of the approval the user was shown.")
+    draft: dict[str, str] | None = Field(
+        default=None,
+        description="The whole draft as edited: `title`, `body` and `priority` for a ticket, "
+        "`content` for a memory. Leave it out to approve the draft as it is.",
+    )
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    approval_id: int = Field(description="The `id` of the approval the user was shown.")
+    reason: str | None = Field(default=None, max_length=500, description="Kept with the draft.")
+
+
+class MemoryResponse(BaseModel):
+    id: int = Field(description="For deleting it.")
+    content: str = Field(description="What the agent remembers.")
+    source: str = Field(description="Where it came from: `conversation:<id>`.")
+    conversation_title: str | None = Field(description="That conversation's title, if it has one.")
+    created_at: datetime = Field(description="When it was approved.")
 
 
 class AgentCall(BaseModel):
@@ -451,6 +502,9 @@ class AgentCall(BaseModel):
 
 class AgentStep(BaseModel):
     step: int = Field(description="The step's number, from 1.")
+    worker: str | None = Field(
+        default=None, description="`researcher` or `writer`, when a supervisor shares the work."
+    )
     calls: list[AgentCall] = Field(description="Its tool calls, which ran at the same time.")
 
 
@@ -485,6 +539,9 @@ class MessageResponse(BaseModel):
         default=None, description="The agent's steps; null when plain RAG answered."
     )
     refusal: str | None = Field(description="Why no answer was written, when none was.")
+    approvals: list[ApprovalResponse] = Field(
+        default=[], description="What the agent asked approval for while answering, in order."
+    )
     created_at: datetime = Field(description="When it was stored.")
 
 
@@ -514,6 +571,9 @@ class StepEvent(BaseModel):
     step: int = Field(
         description="A model call begins. Any preview text before it was not the answer."
     )
+    worker: str | None = Field(
+        default=None, description="Who makes it, when a supervisor shares the work."
+    )
 
 
 class ToolCallEvent(BaseModel):
@@ -525,6 +585,15 @@ class ToolCallEvent(BaseModel):
 
 class ToolResultEvent(AgentCall):
     step: int = Field(description="The step it belongs to.")
+
+
+class ApprovalEvent(BaseModel):
+    """The run waits for a decision. It takes the place of `answer`."""
+
+    message_id: int = Field(description="The stored message its answer will fill.")
+    approval: ApprovalResponse = Field(description="What it asks.")
+    rewrite: str | None = Field(description="The standalone question a follow-up became.")
+    steps: list[AgentStep] = Field(description="The steps so far.")
 
 
 class TokenEvent(BaseModel):

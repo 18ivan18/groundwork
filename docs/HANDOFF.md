@@ -801,6 +801,15 @@ turns; MCP tools enforce the ACL for the mapped user; memory deletion.
 **Done when:** the restart test passes in CI, a ticket goes draft → approved → written in the browser,
 and Claude Code can search the library through MCP as alice and not see HR documents.
 
+**As built (D36):** `AGENT_ENGINE` chooses `graph` (default), `supervisor` or the hand `loop`. The graph engine
+is about 730 lines against the loop's 174; both use the same tools and model call. A ticket went draft → API
+restart → approved → written in the browser, and Claude Code searched the library as alice over stdio without
+seeing an HR document. The restart test runs in CI. The "approved summary" way to a memory was not built;
+`remember` is the only one. The Settings screen has only its Memories card until M12, and MCP tokens are issued by
+a command. **Not measured:** the engines against each other and plain RAG
+(`uv run python eval/run_agent_eval.py ask`, then `score`), so #103's trajectory numbers are missing and
+nothing yet shows that the supervisor is worth its extra calls.
+
 ### M10: Observability, cost and limits
 
 **Scope:**

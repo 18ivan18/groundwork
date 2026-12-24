@@ -5,6 +5,9 @@ import type { z } from "zod";
 import type {
   AgentCallSchema,
   AgentStepSchema,
+  ApprovalEventSchema,
+  ApprovalSchema,
+  MemorySchema,
   TicketDraftSchema,
   ToolCallEventSchema,
   ToolResultEventSchema,
@@ -66,6 +69,9 @@ export type AnswerEvent = z.infer<typeof AnswerEventSchema>;
 
 /** One event of POST /api/conversations/{id}/ask/stream, in the order the server sends them. */
 export type AgentCall = z.infer<typeof AgentCallSchema>;
+export type Approval = z.infer<typeof ApprovalSchema>;
+export type ApprovalEvent = z.infer<typeof ApprovalEventSchema>;
+export type UserMemory = z.infer<typeof MemorySchema>;
 export type AgentStep = z.infer<typeof AgentStepSchema>;
 export type TicketDraft = z.infer<typeof TicketDraftSchema>;
 export type ToolCallEvent = z.infer<typeof ToolCallEventSchema>;
@@ -74,7 +80,9 @@ export type StreamEvent =
   | { type: "rewrite"; data: RewriteEvent }
   | { type: "retrieval"; data: RetrievalEvent }
   | { type: "route"; data: { reason: string } }
-  | { type: "step"; data: { step: number } }
+  | { type: "approval"; data: ApprovalEvent }
+  | { type: "approved"; data: Approval }
+  | { type: "step"; data: { step: number; worker: string | null } }
   | { type: "tool_call"; data: ToolCallEvent }
   | { type: "tool_result"; data: ToolResultEvent }
   | { type: "token"; data: { text: string } }

@@ -7,6 +7,9 @@ import { currentUser } from "@/lib/currentUser";
 
 import {
   AnswerEventSchema,
+  ApprovalEventSchema,
+  ApprovalListSchema,
+  ApprovalSchema,
   AskResponseSchema,
   BulkDeleteResponseSchema,
   ClientConfigSchema,
@@ -30,6 +33,7 @@ import {
   LabelQueueSchema,
   LibraryDocumentSchema,
   LibraryFacetsSchema,
+  MemoryListSchema,
   MessageListSchema,
   PromptFamilyListSchema,
   RetrievalEventSchema,
@@ -45,6 +49,8 @@ import {
 } from "./schemas";
 import { SseParser, type SseMessage } from "./sse";
 import type {
+  Approval,
+  UserMemory,
   AskRequest,
   AskResponse,
   BulkDeleteResponse,
@@ -412,6 +418,28 @@ export function listMessages(conversationId: string): Promise<Message[]> {
   return request(`/conversations/${id(conversationId)}/messages`, MessageListSchema);
 }
 
+/** Tickets drafted for the user, whatever became of them; everyone's for an admin. */
+export function listTickets(): Promise<Approval[]> {
+  return request("/tickets", ApprovalListSchema);
+}
+
+/** Nothing is created. The run ends, and the draft is kept with the reason. */
+export function rejectRun(approval: Approval, reason: string): Promise<Approval> {
+  return request(
+    `/agent/${id(approval.thread_id)}/reject`,
+    ApprovalSchema,
+    jsonBody("POST", { approval_id: approval.id, reason: reason || null }),
+  );
+}
+
+export function listMemories(): Promise<UserMemory[]> {
+  return request("/memories", MemoryListSchema);
+}
+
+export async function deleteMemory(memoryId: number): Promise<void> {
+  await send(`/memories/${memoryId}`, { method: "DELETE" });
+}
+
 const CONNECTION_LOST =
   "The connection was lost before the answer finished. Check that the API is running and try again.";
 
@@ -423,6 +451,8 @@ const STREAM_SCHEMAS = {
   tool_call: ToolCallEventSchema,
   tool_result: ToolResultEventSchema,
   token: TokenEventSchema,
+  approval: ApprovalEventSchema,
+  approved: ApprovalSchema,
   answer: AnswerEventSchema,
   error: ErrorEventSchema,
   done: DoneEventSchema,
@@ -445,19 +475,41 @@ function streamEvent(path: string, message: SseMessage): StreamEvent | null {
  * Ask a question in a conversation and yield the server's events as they arrive:
  * `rewrite`?, `retrieval`, `token`*, then `answer` or `error`, and `done` last. When the agent
  * answers, `route` and its steps (`step`, `token`*, `tool_call`*, `tool_result`*) replace
- * `retrieval`.
+ * `retrieval`, and `approval` replaces `answer` when it needs the user's decision.
  *
  * A missing conversation, or another user's, throws an ApiError before any event. Once the
  * stream is open nothing is thrown: a dropped connection, or a stream that ends without its
  * answer, becomes an `error` event, and `done` always comes last. Aborting `signal` ends the
  * stream quietly, without further events.
  */
-export async function* askStream(
+export function askStream(
   conversationId: string,
   body: AskRequest,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  const path = `/conversations/${id(conversationId)}/ask/stream`;
+  return eventStream(`/conversations/${id(conversationId)}/ask/stream`, body, signal);
+}
+
+/**
+ * Approve what a paused run asks to do, with the draft as edited, and yield the rest of the run:
+ * `approved`, then events as `askStream` yields them. The server finishes the run even if this
+ * stops reading. An admin deciding another user's ticket gets only `approved`. Throws an ApiError, and nothing is created, when the user may not decide it or
+ * it was decided already.
+ */
+export function approveStream(
+  approval: Approval,
+  draft: Record<string, string>,
+  signal?: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const path = `/agent/${id(approval.thread_id)}/approve`;
+  return eventStream(path, { approval_id: approval.id, draft }, signal);
+}
+
+async function* eventStream(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): AsyncGenerator<StreamEvent> {
   const init = jsonBody("POST", body);
   init.headers = { ...init.headers, Accept: "text/event-stream" };
   let response: Response;
@@ -497,7 +549,7 @@ export async function* askStream(
           yield event;
           return;
         }
-        if (event.type === "answer" || event.type === "error") settled = true;
+        if (["answer", "approval", "error"].includes(event.type)) settled = true;
         yield event;
         if (signal?.aborted) return;
       }

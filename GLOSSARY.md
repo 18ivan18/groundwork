@@ -78,3 +78,23 @@ _Avoid_: context, results
 **Ticket draft**:
 A ticket the agent has written and nobody has approved. It is not a ticket.
 _Avoid_: pending ticket
+
+**Ticket**:
+A draft that a person approved. Only it has a number.
+_Avoid_: issue, task
+
+**Approval**:
+The agent's request to create a ticket or a memory, and the decision made on it. It is kept either way.
+_Avoid_: confirmation, permission
+
+**Paused run**:
+A run whose state is saved while it waits for an approval. It ends when it is approved and finished, or rejected.
+_Avoid_: suspended, pending run
+
+**Memory**:
+One thing a user asked the agent to remember and approved. It is data about that user, never evidence an answer can cite.
+_Avoid_: note, preference, history
+
+**Supervisor**:
+The model call that hands each piece of a question to the researcher or the writer.
+_Avoid_: orchestrator, manager

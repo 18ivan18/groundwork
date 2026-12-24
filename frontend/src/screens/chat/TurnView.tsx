@@ -1,6 +1,7 @@
 import { Check, CircleAlert, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { ApprovalCard } from "@/components/ApprovalCard";
 import { CitationChip } from "@/components/CitationChip";
 import { Button } from "@/components/ui/button";
 import { parseAnswer } from "@/lib/citations";
@@ -13,10 +14,12 @@ interface TurnViewProps {
   turn: Turn;
   onSelectSource: (turnKey: string, sourceId: number) => void;
   onRetry: (turn: Turn) => void;
+  onApprove: (turn: Turn, draft: Record<string, string>) => Promise<void>;
+  onReject: (turn: Turn, reason: string) => Promise<void>;
 }
 
 /** One question and what came back for it. */
-export function TurnView({ turn, onSelectSource, onRetry }: TurnViewProps) {
+export function TurnView({ turn, onSelectSource, onRetry, onApprove, onReject }: TurnViewProps) {
   return (
     <>
       {turn.question && (
@@ -33,14 +36,30 @@ export function TurnView({ turn, onSelectSource, onRetry }: TurnViewProps) {
         <p className="text-xs text-muted-foreground">Routed to the agent: {turn.routeReason}</p>
       )}
       {turn.steps && turn.steps.length > 0 && (
-        <AgentSteps steps={turn.steps} running={isInProgress(turn)} />
+        <AgentSteps
+          steps={turn.steps}
+          running={isInProgress(turn)}
+          paused={turn.status === "paused"}
+        />
       )}
+      {turn.approvals.map((approval) => (
+        <ApprovalCard
+          key={approval.id}
+          approval={approval}
+          onApprove={(draft) => onApprove(turn, draft)}
+          onReject={(reason) => onReject(turn, reason)}
+        />
+      ))}
       <TurnBody turn={turn} onSelectSource={onSelectSource} onRetry={onRetry} />
     </>
   );
 }
 
-function TurnBody({ turn, onSelectSource, onRetry }: TurnViewProps) {
+function TurnBody({
+  turn,
+  onSelectSource,
+  onRetry,
+}: Pick<TurnViewProps, "turn" | "onSelectSource" | "onRetry">) {
   switch (turn.status) {
     case "searching":
       return (
@@ -52,6 +71,10 @@ function TurnBody({ turn, onSelectSource, onRetry }: TurnViewProps) {
       );
     case "writing":
       return <Preview text={turn.preview} />;
+    // The approval's card says all there is to say.
+    case "paused":
+    case "rejected":
+      return null;
     case "answered":
       return <Answer turn={turn} onSelectSource={onSelectSource} />;
     case "refused":
@@ -64,8 +87,15 @@ function TurnBody({ turn, onSelectSource, onRetry }: TurnViewProps) {
         >
           <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 flex-none" />
           <div>
-            <b>The answer was interrupted.</b> {turn.error}{" "}
-            <RetryLink onClick={() => onRetry(turn)} />
+            <b>The answer was interrupted.</b>{" "}
+            {turn.approvals.length > 0 ? (
+              // Asking again would draft it again, and the server finishes the run by itself.
+              "What you approved was created. Open the conversation again to see the answer."
+            ) : (
+              <>
+                {turn.error} <RetryLink onClick={() => onRetry(turn)} />
+              </>
+            )}
           </div>
         </div>
       );
