@@ -725,6 +725,11 @@ the active index is chosen from the numbers.
 **Done when:** `docs/EVALUATION.md` numbers match the scripts' output, and the judge's agreement with
 Ivan's labels is reported.
 
+**As built (D34):** methods and results in `docs/EVALUATION.md`. The judge runs on Groq's
+`qwen/qwen3.8-27b`. The one change is 8 passages for the answer model instead of 6, measured on
+retrieval; its effect on answers waits for the next answer run. The calibration waits for Ivan's
+labels, and the nightly job for the `LLM_API_KEY` repository secret.
+
 ### M8: The agent, by hand
 
 **Why:** the agent loop written explicitly, before any framework.

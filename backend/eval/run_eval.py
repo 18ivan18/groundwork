@@ -19,7 +19,7 @@ Scores are reported per document format, which separates the TXT filings from th
 
 Each retriever hands its top `retrieval_candidates` passages to fusion, so recall at that depth
 is the most hybrid search can find. The candidate table compares it with what survives fusion
-and the cut to `top_k`.
+and the cut to the first 6.
 
 `--ci` is the regression gate: Success@6 of the full pipeline on the sec-10k and northwind
 collections at the configured chunk size, with exact vector search so the result does not depend
@@ -71,8 +71,11 @@ CI_COLLECTIONS = ("sec-10k", "northwind")
 CI_TOLERANCE = 0.03
 CHUNK_SIZES = (200, 300, 400)
 K_VALUES = (1, 3, 6, 8, 10, 20)
-# Recall@k is reported at the answer's depth (top_k) and at the candidates' depth.
-RECALL_K = (6, 20)
+# Every report and the CI gate score the first 6 passages, whatever `top_k` gives the model: at a
+# larger depth the same ranking scores higher, and the baselines would no longer compare (D34).
+SCORED_K = 6
+# Recall@k is reported at that depth and at the candidates' depth.
+RECALL_K = (SCORED_K, 20)
 # MRR stops at rank 10, so it stays comparable with the runs recorded in decisions.md.
 MRR_DEPTH = 10
 THRESHOLDS = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75)
@@ -523,7 +526,7 @@ async def acl_check(
         found = False
         if reader is not None:
             passages = await retriever.search(
-                q.question, settings.top_k, access=access_for(users, reader)
+                q.question, SCORED_K, access=access_for(users, reader)
             )
             found = all(rank is not None for rank in evidence_ranks(passages, q, keys))
         print(
@@ -567,17 +570,15 @@ async def ci(update_baseline: bool) -> int:
         access = question_access(settings, answerable)
         found: dict[str, list[EvidenceRanks]] = {}
         for q in answerable:
-            passages = await retriever.search(q.question, settings.top_k, access=access[q.id])
+            passages = await retriever.search(q.question, SCORED_K, access=access[q.id])
             found.setdefault(q.collection, []).append(evidence_ranks(passages, q, keys))
         acl_failures = await acl_check(retriever, settings, questions, entries, keys)
     finally:
         await pool.close()
-    success = {
-        c: score(ranks, [settings.top_k]).success[settings.top_k] for c, ranks in found.items()
-    }
+    success = {c: score(ranks, [SCORED_K]).success[SCORED_K] for c, ranks in found.items()}
     for collection, value in sorted(success.items()):
         count = len(found[collection])
-        print(f"{collection}: Success@{settings.top_k} {value:.3f} ({count} questions)")
+        print(f"{collection}: Success@{SCORED_K} {value:.3f} ({count} questions)")
     if update_baseline and version is not None:
         updated = Baseline(corpora_version=version, success=dict(sorted(success.items())))
         BASELINE.write_text(updated.model_dump_json(indent=2) + "\n")
@@ -639,14 +640,14 @@ async def main() -> None:
                 scores = score([found[p] for p in positions], K_VALUES)
                 rows.append(Row(chunk_tokens, chunk_count, mode, name, scores))
             for question, rank in zip(answerable, ranks, strict=True):
-                if rank is None or rank > settings.top_k:
+                if rank is None or rank > SCORED_K:
                     misses.append(f"| {chunk_tokens} | {mode} | {question.id} | {rank} |")
         for name, positions in sets.items():
             candidates = candidate_recall(
                 [answerable[p].id for p in positions],
                 {m: [r[p] for p in positions] for m, r in ranks_by_mode.items()},
                 settings.retrieval_candidates,
-                settings.top_k,
+                SCORED_K,
             )
             candidate_rows.append((chunk_tokens, name, candidates))
 
@@ -698,9 +699,9 @@ async def main() -> None:
             f"Each retriever passes its top {settings.retrieval_candidates} passages to RRF. "
             "*Either* is the share found by at least one of them: the most hybrid search can "
             "return. *Lost by fusion* lists questions found by a retriever but not in the fused "
-            f"top {settings.top_k}.\n\n"
-            + candidate_table(candidate_rows, settings.retrieval_candidates, settings.top_k),
-            f"## Questions not found within top {settings.top_k}",
+            f"top {SCORED_K}.\n\n"
+            + candidate_table(candidate_rows, settings.retrieval_candidates, SCORED_K),
+            f"## Questions not found within top {SCORED_K}",
             "A rank of None means the passage was not in the top "
             f"{max(K_VALUES)}.\n\n| Chunk tokens | Mode | Question | Rank |\n|---|---|---|---|\n"
             + "\n".join(misses),

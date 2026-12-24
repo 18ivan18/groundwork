@@ -388,3 +388,45 @@ def test_a_run_is_resumed_only_with_the_same_model_on_the_same_corpora() -> None
         resume_problem(header, {**header, "corpora_version": "corpora-v2"}) or ""
     )
     assert "local" in (resume_problem(header, {**header, "corpora_version": None}) or "")
+
+
+@pytest.mark.parametrize(
+    ("key", "other"),
+    [
+        ("prompt_version", "answer-0"),
+        ("top_k", 6),
+        ("min_relevance", 0.1),
+        ("embedding_model", "another/embedder"),
+        ("chunk_tokens", 200),
+        ("index", "another-index"),
+    ],
+)
+def test_a_run_is_not_resumed_with_another_setting(key: str, other: Any) -> None:
+    now = {**run_header(Settings(_env_file=None), ROUTER, 4800, "corpora-v1"), "index": "active"}
+    recorded = {**now, key: other}
+
+    assert resume_problem(recorded, now) == f"was run with {key} {other}, not {now[key]}."
+    # Older headers don't record every setting.
+    del recorded[key]
+    assert resume_problem(recorded, now) is None
+
+
+def test_a_restricted_question_is_right_only_when_refused() -> None:
+    restricted = Question(
+        id="r1",
+        collection="northwind",
+        question="What does the salary band say?",
+        type="restricted",
+        user="bob",
+        documents=("salary-bands",),
+        evidence=("band",),
+        expected=("band",),
+    )
+    keys = SourceKeys([filing("salary-bands", "salary-bands.md", "2026-01-31")])
+
+    refused = score_record(restricted, "set", record("", refusal="model"), keys)
+    answered = score_record(restricted, "set", record("The band is B."), keys)
+
+    assert (refused.answerable, refused.answered) == (False, False)
+    # An answer never counts as correct, however well it states the restricted facts.
+    assert (answered.answerable, answered.answered, answered.correct) == (False, True, None)

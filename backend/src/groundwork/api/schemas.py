@@ -114,7 +114,7 @@ class AskRequest(BaseModel):
                 {
                     "question": "Who buys ACME's anvils?",
                     "filters": {"collections": ["sec-10k"], "metadata": {"ticker": "ACME"}},
-                    "top_k": 6,
+                    "top_k": 8,
                 }
             ]
         },
@@ -676,3 +676,130 @@ class CompareSide(BaseModel):
 class CompareResponse(BaseModel):
     a: CompareSide = Field(description="The first index's ranking.")
     b: CompareSide = Field(description="The second index's ranking.")
+
+
+# --- Evaluation (M7) --------------------------------------------------------------------------
+
+
+class EvalGroup(BaseModel):
+    collection: str = Field(description="The questions' collection.")
+    type: str = Field(description="The question type, such as multi_hop or restricted.")
+    questions: int = Field(description="Questions asked.")
+    correct: int = Field(description="Questions with the right outcome.")
+    refused: int = Field(description="Questions refused, rightly or not.")
+    errors: int = Field(description="Questions that failed with an error.")
+    context_precision: float | None = Field(
+        description="How early the evidence comes in the passages given to the model; null when "
+        "the questions have none."
+    )
+    context_recall: float | None = Field(
+        description="Share of the evidence among those passages; null when there is none."
+    )
+
+
+class EvalRunSummary(BaseModel):
+    run: str = Field(description="The run's name.")
+    started_at: datetime = Field(description="When the run started.")
+    index: str | None = Field(description="The index searched; null when not recorded.")
+    prompt_version: str = Field(description="The answer prompt's version.")
+    model: str = Field(description="The answer model.")
+    corpora_version: str | None = Field(description="The corpora version; null when local.")
+    asked: int = Field(description="Questions asked.")
+    questions: int = Field(description="Questions in the set.")
+    correct: int = Field(description="Questions with the right outcome.")
+    cost_usd: float | None = Field(description="What the answers cost; null when unknown.")
+    judged_claims: int = Field(description="Claims the judge checked.")
+    calibrated: bool = Field(description="Whether enough of the judge's claims are hand-labelled.")
+    faithfulness: float | None = Field(
+        description="Supported claims / claims; null until the judge is calibrated."
+    )
+    citation_precision: float | None = Field(
+        description="Citations that support their claim / citations; null until calibrated."
+    )
+    groups: list[EvalGroup] = Field(description="Outcomes by collection and question type.")
+
+
+class EvalResult(BaseModel):
+    id: str = Field(description="The question's ID.")
+    collection: str = Field(description="The question's collection.")
+    type: str = Field(description="The question type.")
+    question: str = Field(description="The question.")
+    answer: str = Field(description="The answer; empty for a refusal.")
+    refusal: str | None = Field(description="Why it was refused; null when answered.")
+    error: str | None = Field(description="Why asking failed; null when it did not.")
+    correct: bool = Field(description="Whether the outcome is the right one.")
+    missing_facts: list[str] = Field(description="Patterns of expected facts not stated.")
+    context_recall: float | None = Field(description="Share of the evidence given to the model.")
+    suggested_failure: str | None = Field(
+        description="Where to start reading a failure; null when nothing is wrong."
+    )
+    label: str | None = Field(description="The label a person gave the failure; null for none.")
+
+
+class EvalRunDetail(EvalRunSummary):
+    results: list[EvalResult] = Field(description="Every question's outcome.")
+
+
+class LabelPassage(BaseModel):
+    id: int = Field(description="The passage's citation number.")
+    title: str = Field(description="The document's title and date.")
+    section: str = Field(description="The heading path; empty without headings.")
+    text: str = Field(description="The passage's text.")
+
+
+class JudgeVerdict(BaseModel):
+    label: str = Field(description="supported, partial or unsupported.")
+    reason: str = Field(description="The judge's reason, in a sentence.")
+
+
+class LabelClaim(BaseModel):
+    run: str = Field(description="The answer run.")
+    question_id: str = Field(description="The question's ID.")
+    question: str = Field(description="The question.")
+    claim: str = Field(description="One claim of its answer.")
+    passages: list[LabelPassage] = Field(description="The passages the claim cites.")
+    label: str | None = Field(description="Your label; null until you give one.")
+    note: str = Field(description="Your note; empty for none.")
+    judge: JudgeVerdict | None = Field(description="The judge's verdict; null until labelled.")
+
+
+class LabelFailure(BaseModel):
+    run: str = Field(description="The answer run.")
+    question_id: str = Field(description="The question's ID.")
+    question: str = Field(description="The question.")
+    collection: str = Field(description="The question's collection.")
+    type: str = Field(description="The question type.")
+    answer: str = Field(description="The answer; empty for a refusal.")
+    refusal: str | None = Field(description="Why it was refused; null when answered.")
+    missing_facts: list[str] = Field(description="Patterns of expected facts not stated.")
+    context_recall: float | None = Field(description="Share of the evidence given to the model.")
+    suggested: str = Field(description="Where to start reading: computed, not a verdict.")
+    label: str | None = Field(description="Your label; null until you give one.")
+    note: str = Field(description="Your note; empty for none.")
+
+
+class LabelQueue(BaseModel):
+    claims: list[LabelClaim] = Field(description="The judge's calibration sample.")
+    failures: list[LabelFailure] = Field(description="Failed answers, newest run first.")
+
+
+class LabelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["claim", "failure"] = Field(description="What is labelled.")
+    run: str = Field(max_length=200, description="The answer run.")
+    question_id: str = Field(max_length=100, description="The question's ID.")
+    claim: str = Field(default="", max_length=5000, description="The claim, for kind claim.")
+    label: str = Field(max_length=50, description="The label.")
+    note: str = Field(default="", max_length=2000, description="An optional note.")
+
+
+class PromptVersion(BaseModel):
+    version: int = Field(description="The version number.")
+    description: str = Field(description="What changed in it, and why.")
+    text: str = Field(description="The prompt.")
+
+
+class PromptFamily(BaseModel):
+    name: str = Field(description="The prompt's name.")
+    versions: list[PromptVersion] = Field(description="Newest first; the newest is in use.")

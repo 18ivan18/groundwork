@@ -38,11 +38,15 @@ class Settings(BaseSettings):
     # Postgres with pgvector: `docker compose up db` serves this one.
     database_url: str = "postgresql://groundwork:groundwork@localhost:5434/groundwork"
     data_dir: Path = Path("./data")
+    # What eval/ wrote, for the lab's evaluation screens. They are empty without it: the Docker
+    # image has no eval/, so compose mounts it read-only.
+    eval_dir: Path = Path("./eval")
     users_file: Path = Path("./conf/users.yaml")
     chunk_tokens: int = 400
     chunk_overlap: int = 60
     retrieval_candidates: int = 20
-    top_k: int = 6
+    # Passages given to the answer model, of the `rerank_candidates` re-ranked (D34).
+    top_k: int = 8
     rrf_k: int = 60
     # Empty turns re-ranking off. Re-ranks the top RERANK_CANDIDATES passages after fusion.
     reranker_model: str = "jinaai/jina-reranker-v1-tiny-en"

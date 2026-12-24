@@ -18,6 +18,8 @@ import {
   DocumentListSchema,
   DoneEventSchema,
   ErrorEventSchema,
+  EvalRunDetailSchema,
+  EvalRunListSchema,
   HealthSchema,
   JobListSchema,
   JobSchema,
@@ -25,9 +27,11 @@ import {
   LabDocumentListSchema,
   LabIndexListSchema,
   LabIndexSchema,
+  LabelQueueSchema,
   LibraryDocumentSchema,
   LibraryFacetsSchema,
   MessageListSchema,
+  PromptFamilyListSchema,
   RetrievalEventSchema,
   RewriteEventSchema,
   TokenEventSchema,
@@ -48,6 +52,11 @@ import type {
   LabChunksResponse,
   LabDocument,
   LabIndex,
+  LabelQueue,
+  LabelRequest,
+  EvalRun,
+  EvalRunDetail,
+  PromptFamily,
   NewIndexRequest,
   Message,
   StreamEvent,
@@ -354,6 +363,29 @@ export function getLabChunks(documentId: string, indexIds: number[]): Promise<La
 /** One question against two indexes, searched with `as_user`'s access. */
 export function compareIndexes(body: CompareRequest): Promise<CompareResponse> {
   return request("/lab/compare", CompareResponseSchema, jsonBody("POST", body));
+}
+
+/** Scored answer runs, newest first. */
+export function listEvalRuns(): Promise<EvalRun[]> {
+  return request("/lab/evals", EvalRunListSchema);
+}
+
+export function getEvalRun(run: string): Promise<EvalRunDetail> {
+  return request(`/lab/evals/${id(run)}`, EvalRunDetailSchema);
+}
+
+/** The judge's calibration sample and every failed answer, with the labels given so far. */
+export function getLabelQueue(): Promise<LabelQueue> {
+  return request("/lab/labels", LabelQueueSchema);
+}
+
+/** Replaces the item's label if it has one. */
+export async function saveLabel(body: LabelRequest): Promise<void> {
+  await send("/lab/labels", jsonBody("POST", body));
+}
+
+export function listPrompts(): Promise<PromptFamily[]> {
+  return request("/lab/prompts", PromptFamilyListSchema);
 }
 
 // --- Chat ------------------------------------------------------------------------------------

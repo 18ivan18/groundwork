@@ -34,6 +34,10 @@ export const queryKeys = {
     documents: () => ["lab", "documents"] as const,
     chunks: (documentId: string, indexIds: number[]) =>
       ["lab", "chunks", documentId, indexIds] as const,
+    evals: () => ["lab", "evals"] as const,
+    evalRun: (run: string) => ["lab", "evals", run] as const,
+    labels: () => ["lab", "labels"] as const,
+    prompts: () => ["lab", "prompts"] as const,
     compare: (body: CompareRequest) => ["lab", "compare", body] as const,
   },
 };

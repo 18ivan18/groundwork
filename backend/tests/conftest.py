@@ -77,6 +77,9 @@ async def empty_database(database_url: str) -> AsyncIterator[Pool]:
     opened = await open_pool(database_url, max_size=4)
     try:
         await databases.empty_database(opened, databases.database_name(database_url))
+        # Hand labels survive the app's own emptying: they are a person's work.
+        async with opened.connection() as connection:
+            await connection.execute("TRUNCATE eval_labels")
         yield opened
     finally:
         await opened.close()

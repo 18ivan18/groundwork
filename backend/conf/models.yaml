@@ -39,6 +39,14 @@ models:
     model: openai/gpt-oss-20b
     structured: native
     price: {input: 0.17, output: 0.36}
+  # The judge (M7): another family than the answer model, as D26 asks. A preview model: Groq may
+  # retire it at short notice. Price and strict json_schema from the same pages, checked
+  # 2026-12-24; the free tier lists 100 requests and 200,000 tokens a day.
+  groq-qwen:
+    provider: groq
+    model: qwen/qwen3.8-27b
+    structured: native
+    price: {input: 0.80, output: 4.00}
   # Not run yet (M4 was measured on Groq only). Prices as cached by Anthropic's API skill on
   # 2026-11-03, for prompts up to 100K tokens. An unlisted cache price counts as the input price.
   anthropic-large:
@@ -58,7 +66,8 @@ tasks:
   rewrite: [groq-small, groq-large, anthropic-small]
   route: [groq-small, groq-large, anthropic-small]
   contextualize: [groq-small, anthropic-small]
-  judge: [groq-large, anthropic-large]
+  # Never the answer model's family: a model is lenient with its own mistakes.
+  judge: [groq-qwen, anthropic-large]
   agent: [groq-large, anthropic-large]
 
 retry:

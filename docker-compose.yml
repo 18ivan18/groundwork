@@ -78,6 +78,14 @@ services:
         "uvicorn", "groundwork.main:create_app", "--factory",
         "--host", "0.0.0.0", "--port", "8000", "--workers", "2",
       ]
+    environment:
+      DATA_DIR: /app/data
+      DATABASE_URL: postgresql://groundwork:groundwork@db:5432/groundwork
+      EVAL_DIR: /app/eval
+    volumes:
+      - data:/app/data
+      # The lab's evaluation screens read what the eval scripts wrote.
+      - ./backend/eval:/app/eval:ro
     # Each worker loads the embedder and the re-ranker (about 300 MB) and BM25 for the corpus.
     mem_limit: 2g
     depends_on:

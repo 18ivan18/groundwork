@@ -73,7 +73,7 @@ def raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, database_url: str) -> P
     monkeypatch.setenv(LOCAL_CORPORA_ENV, "local")
     monkeypatch.setenv("RERANKER_MODEL", "")
     # One passage decides each question, so the titles alone decide the score.
-    monkeypatch.setenv("TOP_K", "1")
+    monkeypatch.setattr(run_eval, "SCORED_K", 1)
     return raw
 
 
