@@ -8,6 +8,7 @@ of every collection, restricted ones included. The runs are files the eval scrip
 import asyncio
 import json
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -68,9 +69,10 @@ def _report(eval_dir: Path, run: str) -> dict[str, Any]:
     return report
 
 
-def _sample(eval_dir: Path) -> list[JudgedClaim]:
+def _sample(eval_dir: Path, labelled: Collection[tuple[str, str, str]]) -> list[JudgedClaim]:
     paths = sorted((eval_dir / "judge_runs").glob("*.jsonl"))
-    return calibration_sample([claim for path in paths for claim in judged_claims(path)])
+    claims = [claim for path in paths for claim in judged_claims(path)]
+    return calibration_sample(claims, labelled=labelled)
 
 
 @router.get(
@@ -110,13 +112,13 @@ async def run_detail(
     ),
 )
 async def label_queue(settings: SettingsDep, labels: LabelsDep) -> LabelQueue:
-    sample = await asyncio.to_thread(_sample, settings.eval_dir)
-    reports = await asyncio.to_thread(_reports, settings.eval_dir)
     claim_labels = {label.key: label for label in await labels.all("claim")}
+    sample = await asyncio.to_thread(_sample, settings.eval_dir, claim_labels.keys())
+    reports = await asyncio.to_thread(_reports, settings.eval_dir)
     failure_labels = {label.key: label for label in await labels.all("failure")}
     claims = []
     for claim in sample:
-        mine = claim_labels.get((claim.run, claim.question_id, claim.claim))
+        mine = claim_labels.get(claim.key)
         claims.append(
             LabelClaim(
                 run=claim.run,
@@ -176,8 +178,8 @@ async def save_label(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"The label must be one of {', '.join(allowed)}."
         )
     if body.kind == "claim":
-        sample = await asyncio.to_thread(_sample, settings.eval_dir)
-        known = {(c.run, c.question_id, c.claim) for c in sample}
+        labelled = {mine.key for mine in await labels.all("claim")}
+        known = {c.key for c in await asyncio.to_thread(_sample, settings.eval_dir, labelled)}
     else:
         reports = await asyncio.to_thread(_reports, settings.eval_dir)
         known = {

@@ -595,14 +595,30 @@ def run_header(
     }
 
 
+# What a run's header says of every answer in it, so resuming must not change it.
+FIXED_SETTINGS = (
+    "prompt_version",
+    "top_k",
+    "min_relevance",
+    "embedding_model",
+    "chunk_tokens",
+    "index",
+)
+
+
 def resume_problem(recorded: Record, header: Record) -> str | None:
-    """Why a run with the `recorded` header can't go on with `header`'s settings: a report names
-    one model and one corpora version."""
+    """Why a run with the `recorded` header can't go on with `header`'s settings: a report gives
+    one value of each for all its answers. A setting an older header lacks can't be checked."""
     if recorded["model"] != header["model"]:
         return f"was run with model {recorded['model']}, not {header['model']}."
     if run_corpora(recorded) != run_corpora(header):
         return f"was run on other corpora. Run: {run_corpora(recorded)} Now: {run_corpora(header)}"
-    return None
+    changed = [
+        f"{key} {recorded[key]}, not {header[key]}"
+        for key in FIXED_SETTINGS
+        if key in recorded and recorded[key] != header[key]
+    ]
+    return f"was run with {'; '.join(changed)}." if changed else None
 
 
 def sample_questions(questions: Sequence[Question], size: int) -> list[Question]:

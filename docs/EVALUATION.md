@@ -49,7 +49,9 @@ own mistakes: `gpt-oss-120b` answers and `qwen3.8-27b` judges. `run_judge.py` re
 the answer model's family.
 
 **Calibration.** The judge's scores stay out of the report and the lab until 30 of its claims have
-hand labels. The sample is fixed and holds up to half doubtful claims, since a sample of the
+hand labels. That includes a failure's suggested label: `unfaithful claim` is not suggested before.
+The sample is the same for the same judge runs; a new run may change the claims still to label, but
+labelled ones stay in it. A claim an answer states twice counts once. The sample holds up to half doubtful claims, since a sample of the
 judge's easy cases would say nothing about its hard ones; that also means the sample's own share of
 supported claims is not the run's. Reported: the agreement, Cohen's kappa (agreement beyond
 chance), and the confusion matrix. The lab hides the judge's verdict until a claim is labelled.
